@@ -3,6 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { composeNativeWords } from "@/lib/photo-workspace/native-composition";
 import { PlanesMeshPanel } from "@/components/PlanesMeshPanel";
 import { normalizeNativeSpacing } from "@/lib/photo-workspace/native-spacing";
+import { patchPortraitFigure, portraitTextStale, generatedPortraitText, manualPortraitText,
+  applyPortraitCandidate, assertCurrentPortraitText } from '@/lib/photo-workspace/authoring-state';
+import { corpusPortraitRegions, verifiedCorpusReference, type CorpusPortraitRegion } from '@/lib/photo-workspace/corpus-references';
 import {
   mergeMasks,
   analyzeFigure,
@@ -18,6 +21,7 @@ import {
   newCanvas,
   objectMask,
   planeFrame,
+  editablePortraitVertices,
   studioPhotoProject,
   suggestFigures,
   validatePhotoProject,
@@ -80,6 +84,8 @@ export default function PhotoWorkspace() {
     [embedded, setEmbedded] = useState(false),
     [portrait, setPortrait] = useState(true),
     [edgeStrength, setEdgeStrength] = useState(1.2);
+  const [corpusRegions, setCorpusRegions] = useState<CorpusPortraitRegion[]>([]),
+    [corpusRegion, setCorpusRegion] = useState(''), [corpusPreview, setCorpusPreview] = useState('');
   const sourceRef = useRef<HTMLCanvasElement>(null),
     cropRef = useRef<HTMLCanvasElement>(null),
     textRef = useRef<HTMLCanvasElement>(null),
@@ -88,6 +94,9 @@ export default function PhotoWorkspace() {
     paint = useRef(false),
     undo = useRef<Record<string, string[]>>({}),
     epoch = useRef(0);
+  type Correction = Pick<Figure, 'pins' | 'surfaceEdits'>;
+  const correctionUndo = useRef<Record<string, Correction[]>>({}), correctionRedo = useRef<Record<string, Correction[]>>({});
+  const pinDrag = useRef<{ id: string; point: string; moved: boolean } | null>(null);
   const figure = project?.figures.find((f) => f.id === project.selected),
     current = useRef<Figure | undefined>(figure);
   current.current = figure;
@@ -97,7 +106,7 @@ export default function PhotoWorkspace() {
         ? {
             ...p,
             figures: p.figures.map((f) =>
-              f.id === id ? { ...f, ...patch } : f,
+              f.id === id ? patchPortraitFigure(f, patch) : f,
             ),
           }
         : p,
@@ -114,6 +123,43 @@ export default function PhotoWorkspace() {
       setBusy(false);
     }
   }
+  const activeSettings = { ...project?.settings, rows, portrait, edgeStrength, traceMode };
+  const staleText = figure ? portraitTextStale(figure, activeSettings) : false;
+  const corpusBase = '/ascii-corpus-gallery/collections/aahub-analyses/corpus-labelling/';
+  const readCorpus = async () => {
+    const response = await fetch(corpusBase + 'annotations.jsonl');
+    if (!response.ok) throw Error('Corpus labels could not be loaded. Open the local portrait desk or use the published corpus alongside your drawing.');
+    const regions = corpusPortraitRegions(await response.text());
+    setCorpusRegions(regions); setCorpusRegion(regions[0] ? regions[0].pieceId + '/' + regions[0].objectId : '');
+  };
+  const addCorpus = async () => {
+    if (!figure) return;
+    const region = corpusRegions.find(r => r.pieceId + '/' + r.objectId === corpusRegion);
+    if (!region) throw Error('Choose a labelled portrait region.');
+    const response = await fetch(corpusBase + region.textPath);
+    if (!response.ok) throw Error('The complete native corpus source is unavailable.');
+    const bytes = new Uint8Array(await response.arrayBuffer()), metric = document.createElement('canvas').getContext('2d')!;
+    metric.font = '16px Saitamaar';
+    const reference = await verifiedCorpusReference(region, bytes, t => Math.round(metric.measureText(t).width));
+    setCorpusPreview(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const refs = (figure.corpusReferences ?? []).filter(r => r.pieceId !== reference.pieceId || r.objectId !== reference.objectId);
+    if (refs.length >= 8) throw Error('Keep at most eight active reference regions for this portrait.');
+    update(figure.id, { corpusReferences: [...refs, reference] });
+    setStatus('Verified corpus region attached. Eye groups participate in geometry-constrained generation; other selected regions remain manual construction references.');
+  };
+  const rememberCorrection = (f: Figure) => {
+    correctionUndo.current[f.id] = [...(correctionUndo.current[f.id] ?? []),
+      structuredClone({ pins: f.pins, surfaceEdits: f.surfaceEdits })].slice(-30);
+    correctionRedo.current[f.id] = [];
+  };
+  const correctionHistory = (redo: boolean) => {
+    if (!figure) return;
+    const from = redo ? correctionRedo.current : correctionUndo.current,
+      to = redo ? correctionUndo.current : correctionRedo.current, previous = from[figure.id]?.pop();
+    if (!previous) return;
+    to[figure.id] = [...(to[figure.id] ?? []), structuredClone({ pins: figure.pins, surfaceEdits: figure.surfaceEdits })];
+    update(figure.id, previous);
+  };
   useEffect(() => {
     setEmbedded(window.parent !== window);
     const font = new FontFace("Saitamaar", `url(${base}/fonts/Saitamaar.ttf)`);
@@ -470,8 +516,7 @@ export default function PhotoWorkspace() {
         await cutoutPhoto(crop, mask.toDataURL("image/png"), true),
       );
     } catch {}
-    const next = {
-      ...f,
+    const patch = {
       seed,
       mask: mask.toDataURL("image/png"),
       hairMask: undefined,
@@ -485,7 +530,8 @@ export default function PhotoWorkspace() {
       warnings: undefined,
       traceLayout: undefined,
     };
-    update(f.id, next);
+    const next = patchPortraitFigure(f, patch);
+    update(f.id, patch);
     setView("cutout");
     return next;
   }
@@ -626,6 +672,7 @@ export default function PhotoWorkspace() {
         traceWidth,
         traceRows * 17,
         (t) => Math.round(metric.measureText(t).width),
+        f.corpusReferences,
       );
       const c = input.getContext("2d")!;
       c.fillStyle = "white";
@@ -726,7 +773,7 @@ export default function PhotoWorkspace() {
       hairMask: hair,
       facialHairMask: planeStudy?.facialHairMaskCanvas.toDataURL("image/png"),
       appearanceMask: planeStudy?.appearanceMaskCanvas.toDataURL("image/png"),
-      text: finalText,
+      ...generatedPortraitText(f, finalText, activeSettings),
       traceModel:
         (traceMode === "planes"
           ? "Fitted head planes → selected form structure → "
@@ -785,17 +832,16 @@ export default function PhotoWorkspace() {
     }
     if (mode === "pin") {
       if (!figure.pose) return;
-      const frame = planeFrame(figure),
-        vertices = Object.values(frame.vertices).filter(
-          (v) => v.visibility === "visible",
-        ),
+      const vertices = editablePortraitVertices(figure),
         nearest = vertices.sort(
           (a, b) =>
             Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y),
         )[0];
       if (nearest) {
         setVertex(nearest.id);
-        update(figure.id, { pins: { ...figure.pins, [nearest.id]: p } });
+        const scale = event.currentTarget.getBoundingClientRect().width / event.currentTarget.width;
+        if (Math.hypot(nearest.x - p.x, nearest.y - p.y) * scale <= 18)
+          pinDrag.current = { id: figure.id, point: nearest.id, moved: false };
       }
       return;
     }
@@ -1022,7 +1068,8 @@ export default function PhotoWorkspace() {
   }
   async function exportStudio(send = false) {
     if (!photo || !figure || !project) return;
-    const doc = await studioPhotoProject(photo, figure, project.name, rows);
+    assertCurrentPortraitText(figure, activeSettings);
+    const doc = await studioPhotoProject(photo, figure, project.name, rows, { ...project, settings: activeSettings });
     if (send && window.parent !== window) {
       const target = new URL(document.referrer).origin;
       window.parent.postMessage(
@@ -1039,9 +1086,7 @@ export default function PhotoWorkspace() {
   let vertices: { id: string; label: string; x: number; y: number }[] = [];
   if (figure?.pose)
     try {
-      vertices = Object.values(planeFrame(figure).vertices).filter(
-        (v) => v.visibility === "visible",
-      );
+      vertices = editablePortraitVertices(figure);
     } catch {}
   const chosenVertex = vertices.find((v) => v.id === vertex),
     pin = chosenVertex && (figure?.pins?.[vertex] ?? chosenVertex);
@@ -1237,7 +1282,7 @@ export default function PhotoWorkspace() {
           <h2>1 · Crop the individual</h2>
           <p className="muted">
             Drag a rectangle on the original photo. Changing a crop clears its
-            old mask, analysis and text.
+            old mask and analysis. Native text is retained and marked stale.
           </p>
           <div className="paper">
             <canvas
@@ -1329,9 +1374,17 @@ export default function PhotoWorkspace() {
               aria-label="Selected person mask and planes editor"
               onPointerDown={startPaint}
               onPointerMove={(e) => {
+                const drag = pinDrag.current, f = current.current;
+                if (drag && f?.id === drag.id) {
+                  if (!drag.moved) { rememberCorrection(f); drag.moved = true; }
+                  const p = at(e);
+                  update(f.id, { pins: { ...f.pins, [drag.point]: p } });
+                  return;
+                }
                 if (paint.current) brushPoint(at(e));
               }}
               onPointerUp={() => {
+                pinDrag.current = null;
                 if (paint.current && figure && maskRef.current) {
                   paint.current = false;
                   update(figure.id, {
@@ -1348,6 +1401,7 @@ export default function PhotoWorkspace() {
                   });
                 }
               }}
+              onPointerCancel={() => { pinDrag.current = null; paint.current = false; }}
             />
           </div>
           <div className="actions">
@@ -1437,6 +1491,8 @@ export default function PhotoWorkspace() {
                   onSelect={setVertex}
                   onFace={() => {}}
                   onMove={(id, point) => {
+                    if (busy) return;
+                    rememberCorrection(figure);
                     update(figure.id, {
                       surfaceEdits: { ...figure.surfaceEdits, [id]: point },
                     });
@@ -1530,8 +1586,11 @@ export default function PhotoWorkspace() {
           {figure?.pose && (
             <details>
               <summary>Plane point corrections</summary>
+              <button disabled={busy || !correctionUndo.current[figure.id]?.length} onClick={() => correctionHistory(false)}>Undo head edit</button>
+              <button disabled={busy || !correctionRedo.current[figure.id]?.length} onClick={() => correctionHistory(true)}>Redo head edit</button>
               <select
                 aria-label="Plane vertex"
+                disabled={busy}
                 value={vertex}
                 onChange={(e) => setVertex(e.target.value)}
               >
@@ -1550,8 +1609,10 @@ export default function PhotoWorkspace() {
                       <input
                         type="number"
                         aria-label={`Plane vertex ${key}`}
+                        disabled={busy}
                         value={Math.round(pin[key])}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          rememberCorrection(figure);
                           update(figure.id, {
                             pins: {
                               ...figure.pins,
@@ -1560,17 +1621,16 @@ export default function PhotoWorkspace() {
                                 [key]: Number(e.target.value),
                               },
                             },
-                          })
-                        }
+                          });
+                        }}
                       />
                     </label>
                   ))}
                 </div>
               )}
               <button
-                onClick={() =>
-                  update(figure.id, { pins: {}, surfaceEdits: {} })
-                }
+                disabled={busy}
+                onClick={() => { rememberCorrection(figure); update(figure.id, { pins: {}, surfaceEdits: {} }); }}
               >
                 Reset plane corrections
               </button>
@@ -1583,6 +1643,36 @@ export default function PhotoWorkspace() {
         </section>
         <section className="viewport result">
           <h2>3 · Structure → native text</h2>
+          <details>
+            <summary>Labelled portrait corpus</summary>
+            <button disabled={busy} onClick={() => void run(readCorpus)}>Load accepted portrait regions</button>
+            {!!corpusRegions.length && <>
+              <select aria-label="Corpus portrait region" value={corpusRegion} disabled={busy} onChange={e => setCorpusRegion(e.target.value)}>
+                {corpusRegions.map(r => <option key={r.pieceId + '/' + r.objectId} value={r.pieceId + '/' + r.objectId}>{r.pieceId.split(':').at(-1)} · {r.label}</option>)}
+              </select>
+              <p>{corpusRegions.find(r => r.pieceId + '/' + r.objectId === corpusRegion)?.caption}</p>
+              <button disabled={busy || !figure || !fontReady} onClick={() => void run(addCorpus)}>Verify source and add reference</button>
+            </>}
+            {figure?.corpusReferences?.map(r => <div key={r.pieceId + '/' + r.objectId}>
+              <strong>{r.label}</strong> <code>{r.pieceId} / {r.objectId}</code>
+              <p>Native source SHA256: {r.sourceHash}</p>
+              <pre style={{ fontFamily: 'Saitamaar', fontSize: 16, lineHeight: '17px', whiteSpace: 'pre' }}>{r.rows.map(p => p.text).join('\n')}</pre>
+              <button disabled={busy} onClick={() => update(figure.id, { corpusReferences: figure.corpusReferences!.filter(p => p !== r) })}>Remove this reference</button>
+            </div>)}
+            {!!corpusPreview && <details><summary>Complete native reference context</summary><pre style={{ fontFamily: 'Saitamaar', fontSize: 16, lineHeight: '17px', whiteSpace: 'pre', overflow: 'auto' }}>{corpusPreview}</pre></details>}
+          </details>
+          {figure?.text && <div role="status" aria-label="Portrait construction status">
+            {staleText ? 'Drawing is stale: construction or settings changed. Your native edits are retained.' :
+              figure.authoring?.manual ? 'Manual drawing for the current construction.' : 'Generated drawing for the current construction.'}
+            {staleText && <button disabled={busy} onClick={() => update(figure.id, manualPortraitText(figure, figure.text!, activeSettings))}>
+              Use reviewed drawing for current geometry
+            </button>}
+          </div>}
+          {figure?.authoring?.candidate && figure.authoring.manual && <details>
+            <summary>New generated candidate · manual drawing retained</summary>
+            <pre style={{ fontFamily: 'Saitamaar', whiteSpace: 'pre', overflow: 'auto' }}>{figure.authoring.candidate.text}</pre>
+            <button disabled={busy} onClick={() => { try { update(figure.id, applyPortraitCandidate(figure, activeSettings)); } catch (e) { setError((e as Error).message); } }}>Apply generated candidate</button>
+          </details>}
           <div className="actions">
             <label>
               Rows
@@ -1807,7 +1897,7 @@ export default function PhotoWorkspace() {
                   {native ? "Fit text preview" : "Native size"}
                 </button>
                 <button
-                  disabled={busy}
+                  disabled={busy || staleText}
                   onClick={() =>
                     save(
                       new Blob([figure.text!], {
@@ -1820,7 +1910,7 @@ export default function PhotoWorkspace() {
                   Export native TXT
                 </button>
                 <button
-                  disabled={busy}
+                  disabled={busy || staleText}
                   onClick={() => void exportImage("trace")}
                 >
                   Export native PNG
@@ -1959,9 +2049,11 @@ export default function PhotoWorkspace() {
                   </p>
                 ))}
                 <textarea
-                  aria-label="Generated native text"
-                  readOnly
+                  aria-label="Native portrait text"
+                  disabled={busy}
                   value={figure.text}
+                  style={{ fontFamily: 'Saitamaar', fontSize: 16, lineHeight: '17px', whiteSpace: 'pre' }}
+                  onChange={e => update(figure.id, manualPortraitText(figure, e.target.value, activeSettings))}
                 />
                 {figure.warnings?.map((warning, i) => (
                   <p className="muted" key={i}>
@@ -1973,14 +2065,14 @@ export default function PhotoWorkspace() {
           )}
           <div className="actions">
             <button
-              disabled={!figure || busy}
+              disabled={!figure || busy || staleText}
               onClick={() => void run(() => exportStudio())}
             >
               Export Studio project
             </button>
             {embedded && (
               <button
-                disabled={!figure || busy}
+                disabled={!figure || busy || staleText}
                 onClick={() => void run(() => exportStudio(true))}
               >
                 Create project in Studio

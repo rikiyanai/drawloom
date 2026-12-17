@@ -3,10 +3,12 @@ import { inPolygon } from '../planes/geometry';
 import type { Rect } from './core';
 import { eyeFeatures, type EyeOwner, type PlaneEyeFeature } from './plane-eye-features';
 import { eyeContourSupport, eyeFootprintExcess } from './eye-contour-support';
+import type { PortraitCorpusReference } from './corpus-references';
 
 export type PlaneEyeWord = {
   x: number; row: number; text: string; role: 'eye-form' | 'brow-form'; owner: EyeOwner;
   score: number; evidence: string;
+  reference?: Pick<PortraitCorpusReference, 'pieceId' | 'objectId' | 'sourceHash'>;
 };
 export type PlaneEyeWordPlan = {
   words: PlaneEyeWord[];
@@ -93,6 +95,7 @@ function grammar(open: boolean, cores: string[] = IRIS_CORES): string[] {
 export function compilePlaneEyes(
   source: HTMLCanvasElement, frame: PlanesFrame, region: Rect,
   nativeW: number, nativeH: number, measure: (text: string) => number,
+  references: PortraitCorpusReference[] = [],
 ): PlaneEyeWordPlan {
   const started = performance.now();
   const result: PlaneEyeWordPlan = { words: [], reservedRects: [], notes: [] };
@@ -302,7 +305,7 @@ export function compilePlaneEyes(
       const choices=states.flatMap((list,pen)=>Math.abs(pen-width)<=2?list.map(state=>({...state,cost:state.cost/Math.max(1,pen)+Math.abs(pen-width)*2})):[]).sort((a,b)=>a.cost-b.cost).slice(0,3).map(state=>state.text);
       bridgeCache.set(key,choices.length?choices:['']);return choices.length?choices:[''];
     };
-    type Part = { r: Raster; x: number; row: number; irisText?:string; irisOffset?:number; wholeIris?:boolean };
+    type Part = { r: Raster; x: number; row: number; irisText?:string; irisOffset?:number; wholeIris?:boolean; reference?: PortraitCorpusReference };
     type Choice = { parts: Part[]; score: number; ink: { x: number; y: number }[]; lidCoverage: number; irisCoverage: number; whiteSpill: number; pupilCoverage:number; contactCoverage:number; upperCoverage:number; lowerCoverage:number };
     let best: Choice | undefined, closest: Choice | undefined;
     let closestFootprint: {parts:Part[];ink:XY[];excess:number} | undefined;
@@ -344,6 +347,21 @@ export function compilePlaneEyes(
       if (!upperSupport.corners || upperSupport.longestGap > Math.max(6,(right-left)*.18) || upperSupport.coverage < .65 || lidCoverage < (showIris ? .30 : .60) || irisCoverage < .40 || whiteSpill > .30 || pupilCoverage < .35 || contactCoverage < .30 || upperCoverage < .40 || lowerCoverage < .35) {rejectedSemantic++;return;}
       if (!best || score < best.score) best = choice;
     };
+    // Whole labelled groups retain their row/column relationship. They face the
+    // same lid, pupil, visibility and protected-paper tests as existing words;
+    // source approval does not force a reference onto a different face.
+    for (const reference of references.filter(r => r.role === 'human.face.eye')) {
+      if (reference.rows.length > 4 || reference.rows.some(p => p.row > 1)) {
+        result.notes.push(`${eye.owner}: corpus ${reference.pieceId}/${reference.objectId} retained as reference; its complete group exceeds the one/two-row eye footprint. It was not cropped or forced into this opening.`);
+        continue;
+      }
+      const width = Math.max(...reference.rows.map(p => p.x + measure(p.text)));
+      if (width > (right - left) * 1.2 || width < (right - left) * .5) continue;
+      const firstRow = Math.round((top + bottom) / (2 * PITCH)) - Math.max(...reference.rows.map(p => p.row));
+      for (const dy of [-1, 0, 1]) for (const dx of [-2, 0, 2])
+        consider(reference.rows.map(p => ({ r: raster(p.text), x: Math.round((left + right - width) / 2) + p.x + dx,
+          row: firstRow + p.row + dy, reference })));
+    }
     if(!showIris){
       const upperY=upperNative.reduce((sum,p)=>sum+p.y,0)/upperNative.length;
       const rows=new Set<number>();
@@ -444,7 +462,8 @@ export function compilePlaneEyes(
     if(!closest&&closestFootprint)result.notes.push(`${eye.owner}: nearest bounded-footprint candidate ${closestFootprint.parts.map(part=>JSON.stringify(part.r.text)+'@'+part.row+':'+part.x).join(' + ')} exceeds the native aperture margin by ${closestFootprint.excess.toFixed(2)}px; ink bounds ${Math.min(...closestFootprint.ink.map(p=>p.x)).toFixed(2)},${Math.min(...closestFootprint.ink.map(p=>p.y)).toFixed(2)}–${Math.max(...closestFootprint.ink.map(p=>p.x)).toFixed(2)},${Math.max(...closestFootprint.ink.map(p=>p.y)).toFixed(2)}.`);
     result.notes.push(`${eye.owner}: iris centre phase ${(center.y%PITCH).toFixed(2)}px; ${rejectedFootprint} footprint and ${rejectedSemantic} semantic rejections; pupil offset ${(pupilAnchorX-center.x).toFixed(2)}px; closest words ${closest?.parts.map(part=>JSON.stringify(part.r.text)+'@'+part.row+':'+part.x).join(' + ')??'none'}; closest ${closest?.score.toFixed(2)??'none'} [upper ${closest?.upperCoverage.toFixed(2)??'-'}, lower ${closest?.lowerCoverage.toFixed(2)??'-'}, lid ${closest?.lidCoverage.toFixed(2)??'-'}, iris ${closest?.irisCoverage.toFixed(2)??'-'}, pupil ${closest?.pupilCoverage.toFixed(2)??'-'}, contact ${closest?.contactCoverage.toFixed(2)??'-'}, white ${closest?.whiteSpill.toFixed(2)??'-'}], accepted ${best?.score.toFixed(2)??'none'}. Target guide: blue lids/grey iris/black pupil; green accepted or red rejected native ink.`);
     if (!best) { result.notes.push(`${eye.owner}: unresolved native pose witness: no complete one/two-row group preserves lid coverage, dark iris support and protected sclera.`); return; }
-    for (const {r,x,row} of best.parts) result.words.push({x,row,text:r.text,role:'eye-form',owner:eye.owner,score:best.score,
+    for (const {r,x,row,reference} of best.parts) result.words.push({x,row,text:r.text,role:'eye-form',owner:eye.owner,score:best.score,
+      ...(reference ? {reference:{pieceId:reference.pieceId,objectId:reference.objectId,sourceHash:reference.sourceHash}} : {}),
       evidence:`${showIris?'Visible 3D iris and actual dark-photo mass':'Closed posed aperture, no iris'}; jointly owned group, lid coverage ${best.lidCoverage.toFixed(2)}, iris ${best.irisCoverage.toFixed(2)}, white spill ${best.whiteSpill.toFixed(2)}.`});
     const inkLeft = Math.max(0, Math.floor(Math.min(...best.ink.map(p => p.x),...aperture.map(p=>p.x)) - 1));
     const inkTop = Math.max(0, Math.floor(Math.min(...best.ink.map(p => p.y),...aperture.map(p=>p.y)) - 1));

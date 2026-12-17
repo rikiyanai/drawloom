@@ -1,11 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { patchPortraitFigure, manualPortraitText, generatedPortraitText, portraitTextStale,
+  applyPortraitCandidate, assertCurrentPortraitText } from '../src/lib/photo-workspace/authoring-state';
+import { corpusPortraitRegions, verifiedCorpusReference } from '../src/lib/photo-workspace/corpus-references';
+import { packConstruction, unpackConstruction } from '../src/lib/photo-workspace/construction-record';
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import {
   boundedRect,
   validatePhotoProject,
   studioPhotoProject,
+  planeFrame,
+  editablePortraitVertices,
   type Figure,
 } from "../src/lib/photo-workspace/core";
 import {
@@ -13,6 +21,85 @@ import {
   nativePaddingExact,
   normalizeNativeSpacing,
 } from "../src/lib/photo-workspace/native-spacing";
+
+test('the generation frame uses corrected photo pins and 3D surface geometry instead of refitting it away', () => {
+  const capture = JSON.parse(readFileSync('scripts/fixtures/planes-registration.json', 'utf8')).frames[0];
+  const points = capture.landmarks as {x:number;y:number;z:number}[];
+  const xs = points.map(p => p.x), ys = points.map(p => p.y);
+  const pose = { landmarks: points, angles: capture.angles, matrix: [], blendShapes: {},
+    bbox: { cx: (Math.min(...xs)+Math.max(...xs))/2, cy: (Math.min(...ys)+Math.max(...ys))/2,
+      size: Math.max(Math.max(...xs)-Math.min(...xs), Math.max(...ys)-Math.min(...ys)) }, imageWidth: 1024, imageHeight: 1820 };
+  const f: Figure = { id:'f', name:'Portrait', rect: {x:0,y:0,width:1024,height:1820}, pose };
+  const before = planeFrame(f), point = {x:before.vertices.cbl.x+12,y:before.vertices.cbl.y-7};
+  const corrected = planeFrame({...f,pins:{cbl:point}});
+  assert.ok(Math.hypot(corrected.vertices.cbl.x-point.x,corrected.vertices.cbl.y-point.y)<1e-6);
+  const sculpted = planeFrame({...f,surfaceEdits:{cbl:{x:.1,y:.1,z:.2}}});
+  assert.ok(Math.hypot(sculpted.vertices.cbl.x-before.vertices.cbl.x,sculpted.vertices.cbl.y-before.vertices.cbl.y)>1);
+  assert.ok(editablePortraitVertices({...f,pins:{cbl:point}}).some(v=>v.id==='cbl'));
+});
+
+test('dense selected contour records retain every coordinate through a bounded lossless native handoff', async () => {
+  const record = { paths: [{ id: 'jaw', points: Array.from({length:9000}, (_,i)=>({x:i*1.123456789,y:i*.123456789})) }] };
+  const packed = await packConstruction(record);
+  assert.ok(packed);
+  assert.deepEqual(await unpackConstruction(packed), record);
+  await assert.rejects(unpackConstruction({...packed,sha256:'a'.repeat(64)}), /hash/);
+  await assert.rejects(unpackConstruction({...packed,bytes:10}), /size/);
+});
+
+test('geometry changes preserve the manual drawing and forbid a stale export or candidate', () => {
+  const settings = { rows: 40, portrait: true, edgeStrength: 1.2, traceMode: 'planes' as const };
+  let f: Figure = { id: 'f', name: 'Portrait', rect: { x: 0, y: 0, width: 80, height: 100 }, text: 'old native' };
+  assert.equal(portraitTextStale(f, settings), true);
+  f = patchPortraitFigure(f, manualPortraitText(f, 'manual native', settings));
+  assert.equal(portraitTextStale(f, settings), false);
+  f = patchPortraitFigure(f, generatedPortraitText(f, 'model candidate', settings));
+  assert.equal(f.text, 'manual native');
+  const changed = patchPortraitFigure(f, { pins: { chin: { x: 40, y: 85 } }, text: undefined });
+  assert.equal(changed.text, f.text);
+  assert.equal(changed.authoring!.revision, 1);
+  assert.equal(portraitTextStale(changed, settings), true);
+  assert.throws(() => assertCurrentPortraitText(changed, settings), /predates/);
+  assert.throws(() => applyPortraitCandidate(changed, settings), /earlier/);
+  assert.equal(portraitTextStale(f, { ...settings, rows: 48 }), true);
+  const fresh = patchPortraitFigure(changed, generatedPortraitText(changed, 'corrected geometry candidate', settings));
+  assert.equal(fresh.text, 'manual native');
+  const applied = patchPortraitFigure(fresh, applyPortraitCandidate(fresh, settings));
+  assert.equal(applied.text, 'corrected geometry candidate');
+  assert.equal(portraitTextStale(applied, settings), false);
+  assert.equal(patchPortraitFigure(applied, { pins: applied.pins }).authoring!.revision, 1);
+  assert.equal(patchPortraitFigure(applied, { surfaceEdits: { jaw: { x: .1, y: .2, z: .3 } } }).authoring!.revision, 2);
+});
+
+test('corpus selection rejects pending labels and verifies complete native source and raw spans', async () => {
+  const bytes = new TextEncoder().encode('　aｨでﾚ\n　　_ノ\n');
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const record = { schema: 'aa.corpus_labelling.annotation.v1', piece_id: 'source:1',
+    provenance: { assertion_status: 'visually_inspected_interpretation' },
+    media: { txt: 'media/test/1.txt', txt_sha256: hash }, whole_picture: { caption: 'Complete portrait context' },
+    objects: [{ oid: 'eye', label: 'Eye aperture', canonical: 'human.face.eye', view: 'raw',
+      spans: [{ row: 0, col0: 2, col1: 5, text: 'ｨでﾚ' }, { row: 1, col0: 2, col1: 4, text: '_ノ' }] }] };
+  const pending = { ...record, provenance: { assertion_status: 'awaiting_reinspection' } };
+  const regions = corpusPortraitRegions([record, pending].map(r => JSON.stringify(r)).join('\n'));
+  assert.equal(regions.length, 1);
+  assert.equal(regions[0].caption, 'Complete portrait context');
+  const widths: Record<string, number> = { '　': 11, a: 8 };
+  const measure = (s: string) => [...s].reduce((sum, c) => sum + (widths[c] ?? 5), 0);
+  const verified = await verifiedCorpusReference(regions[0], bytes, measure);
+  assert.deepEqual(verified.rows, [{ row: 0, x: 0, text: 'ｨでﾚ' }, { row: 1, x: 3, text: '_ノ' }]);
+  await assert.rejects(verifiedCorpusReference(regions[0], new TextEncoder().encode('changed'), measure), /hash/);
+  await assert.rejects(verifiedCorpusReference({ ...regions[0], spans: [{ row: 0, col0: 1, col1: 5, text: 'wrong' }] }, bytes, measure), /span/);
+});
+
+test('workspace reopens construction ownership, manual text and source-bound corpus state', () => {
+  const figure: Figure = { id: 'f', name: 'Portrait', rect: { x: 0, y: 0, width: 80, height: 100 }, text: '彡',
+    authoring: { revision: 2, textRevision: 1, manual: true, textSettings: '[]' },
+    corpusReferences: [{ pieceId: 'source', objectId: 'eye', label: 'Eye', role: 'human.face.eye', sourceHash: 'a'.repeat(64), rows: [{ row: 0, x: 0, text: 'ｨでﾚ' }] }] };
+  const project = { schema: 'drawloom.photo-workspace.v1', name: 'Portrait', photo: 'data:image/png;base64,AA==', figures: [figure], selected: 'f' };
+  assert.deepEqual(validatePhotoProject(JSON.parse(JSON.stringify(project))).figures[0], figure);
+  assert.throws(() => validatePhotoProject({ ...project, figures: [{ ...figure, authoring: { ...figure.authoring, revision: -1 } }] }), /revision/);
+  assert.throws(() => validatePhotoProject({ ...project, figures: [{ ...figure, corpusReferences: [{ ...figure.corpusReferences![0], sourceHash: '../not-a-hash' }] }] }), /corpus/);
+});
 
 test("native Studio export keeps guide roles, a shared source and construction metadata", async (t) => {
   // Canvas IO is simulated; the real export producer runs without inference.
@@ -40,8 +127,12 @@ test("native Studio export keeps guide roles, a shared source and construction m
   });
   const figure: Figure = { id: 'person', name: 'Portrait', rect: { x: 0, y: 0, width: 80, height: 100 },
     pins: { jaw: { x: 22, y: 40 } }, surfaceEdits: { jaw: { x: 1, y: 2, z: 3 } }, text: '彡' };
-  const doc = await studioPhotoProject({ naturalWidth: 80, naturalHeight: 100 } as HTMLImageElement, figure, 'source', 40);
+  const workspace = validatePhotoProject({schema:'drawloom.photo-workspace.v1',name:'source',photo:'data:image/png;base64,AA==',figures:[figure],selected:figure.id});
+  const doc = await studioPhotoProject({ naturalWidth: 80, naturalHeight: 100 } as HTMLImageElement, figure, 'source', 40, workspace);
   const guides = doc.layers.filter(layer => layer.kind === 'guide');
+  assert.equal(doc.underlay.view, 'photo');
+  assert.ok(guides.some(g=>g.visible&&g.underlayKind==='planes'));
+  assert.ok(guides.some(g=>g.visible&&g.underlayKind==='hatch'));
   assert.deepEqual(guides.map(layer => layer.underlayKind), ['photo', 'photo', 'planes', 'hatch']);
   const root = guides[0];
   assert.equal(doc.editor.photoStudy.sourceGuideId, root.id);
@@ -52,7 +143,7 @@ test("native Studio export keeps guide roles, a shared source and construction m
   assert.equal(doc.layers.find(layer => layer.kind === 'passage')!.text, '彡');
   await assert.rejects(() => studioPhotoProject(
     { naturalWidth: 80, naturalHeight: 100 } as HTMLImageElement,
-    { ...figure, structureRecords: 'x'.repeat(262144) }, 'source', 40,
+    { ...figure, structureRecords: 'x'.repeat(8*1024*1024) }, 'source', 40,
   ), /construction metadata exceeds/);
   const studioRoot = process.env.STUDIO_SOURCE_ROOT;
   if (studioRoot) await t.test('actual native Studio consumer preserves exported guide alignment and source state', async () => {
@@ -60,12 +151,19 @@ test("native Studio export keeps guide roles, a shared source and construction m
     const { createNativeDocument } = await import(source('native-document.js'));
     const { nativeGlyphFixture } = await import(source('native-font-fixture.js'));
     const { guideUnderlayKind, linkedGuideGroup } = await import(source('frame-underlays.js'));
+    const { portraitWorkspaceFromNative } = await import(source('portrait-workspace.js'));
     const glyph = nativeGlyphFixture();
     const native = createNativeDocument((text: string) => glyph(text).adv);
     native.open(JSON.stringify(doc));
     const imported = native.snapshot().layers.filter((layer: { kind: string }) => layer.kind === 'guide');
     assert.deepEqual(imported.map(guideUnderlayKind), ['photo', 'photo', 'planes', 'hatch']);
     assert.equal(linkedGuideGroup(imported, imported[2]).length, 4);
+    const returned = validatePhotoProject(portraitWorkspaceFromNative(native.snapshot(), native.text().join('\n')));
+    assert.deepEqual(returned.figures[0].pins, figure.pins);
+    assert.deepEqual(returned.figures[0].surfaceEdits, figure.surfaceEdits);
+    assert.equal(returned.figures[0].text, figure.text);
+    assert.equal(returned.figures[0].authoring!.manual, true);
+    assert.equal(returned.photo, workspace.photo);
     native.changeLayer(imported[1].id, { x: 10, y: 17, scale: .5, rotation: 12 });
     const saved = native.serialize();
     native.open(saved);
@@ -74,6 +172,7 @@ test("native Studio export keeps guide roles, a shared source and construction m
     assert.deepEqual(native.project().editor.photoStudy.planes, figure.pins);
     assert.deepEqual(native.project().editor.photoStudy.surfaceEdits, figure.surfaceEdits);
     assert.deepEqual(native.text(), ['彡']);
+    assert.throws(()=>portraitWorkspaceFromNative(native.snapshot(),'changed'),/registration changed/);
   });
 });
 

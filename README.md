@@ -52,13 +52,35 @@ The versioned `editor.photoStudy` record retains pose, point corrections,
 surface edits, source image size, crop and trace region. Source size refers to
 the working image passed to export; crop is in working-image coordinates, trace
 region and pose are in crop coordinates, and guide rasters are already mapped
-to native paper. Save the full Drawloom workspace for re-editing: native export
-is not a complete workspace round-trip, and the head-plane image is a raster
-guide rather than editable Studio vertices.
+to native paper. Dense selected contours are retained losslessly with a bounded
+DEFLATE record and raw source hash. The head-plane image is a raster guide;
+editable 2D pins and 3D head vertices remain owned by the photo workspace.
+
+Photo/geometry/mask/settings changes retain native text and mark it stale.
+Stale artwork cannot be exported until reconciled. Regenerating manual text
+keeps it and offers a separate candidate with an explicit Apply action.
+Point and surface edits have Undo/Redo. The labelled corpus panel verifies the
+complete accepted native TXT and its spans before attaching a reference;
+whole eye groups face the normal geometry/paper admission tests. Other regions
+remain manual references, and unsuitable eye groups are not silently cropped.
+
+The UI's native Studio export also carries the full editable `portraitWorkspace`
+(40 MiB maximum). In updated Studio, choose Tracing → **Export editable portrait
+workspace**, then **Reopen workspace** here to continue with its source photo,
+mask, geometry, references and current native text. Multi-frame projects or
+changed source registration require reconciliation instead of silent transfer.
+Project/workspace files contain the source photos; TXT/PNG artwork excludes guides.
+
+For local corpus access, start Studio's `tools/hatch-studio/portrait-dev.py`
+on loopback port 3037 with its corpus directory. Run this app on port 3017 with
+`NEXT_PUBLIC_DRAWLOOM_PLANES=1` and
+`DRAWLOOM_LOCAL_CORPUS_ORIGIN=http://127.0.0.1:3037`. These development rewrites
+are not a static deployment. The file handoff is complete for the tested
+single-portrait registration; embedded send/acknowledgement is still unfinished.
 
 Run `npm run test:photo`. Set `STUDIO_SOURCE_ROOT=/path/to/shallot` for the extra
 test that opens the actual exported document through Studio's native consumer,
-checks roles/group movement and reopens retained construction metadata. Canvas
+checks roles/group movement and the editable return workspace. Canvas
 IO is simulated in that test; it does not establish visual quality or a manual
 tutorial recording.
 

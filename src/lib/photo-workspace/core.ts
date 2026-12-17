@@ -18,6 +18,9 @@ import { normalizePin } from "../planes/state";
 import { FONT_PROFILE } from "../portrait/types";
 import { surfaceVisibilityFrame } from "./plane-surface-visibility";
 import { rowPhaseRect, type RowAlignment } from "./native-row-layout";
+import type { PortraitAuthoringState } from './authoring-state';
+import type { PortraitCorpusReference } from './corpus-references';
+import { packConstruction } from './construction-record';
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Figure = {
@@ -53,6 +56,8 @@ export type Figure = {
     guideHeight: number;
   };
   warnings?: string[];
+  authoring?: PortraitAuthoringState;
+  corpusReferences?: PortraitCorpusReference[];
 };
 export type PhotoProject = {
   schema: "drawloom.photo-workspace.v1";
@@ -431,6 +436,13 @@ export function planeFrame(figure: Figure) {
     if (!Object.hasOwn(figure.pins ?? {}, id)) delete state.front[id];
   return surfaceVisibilityFrame(solveFrame(base.context, state, base.shotId));
 }
+
+/** An estimated depth change must not make an authored point impossible to edit.
+ * This editor selection does not override the generator's occlusion decisions. */
+export function editablePortraitVertices(figure: Figure) {
+  return Object.values(planeFrame(figure).vertices).filter(v => v.visibility === 'visible' ||
+    Object.hasOwn(figure.pins ?? {}, v.id) || Object.hasOwn(figure.surfaceEdits ?? {}, v.id));
+}
 export function faceGuides(
   crop: HTMLCanvasElement,
   figure: Figure,
@@ -479,9 +491,7 @@ export function faceGuides(
       ctx.strokeStyle = "rgba(38,102,174,.8)";
       ctx.stroke();
     }
-    for (const vertex of Object.values(frame.vertices).filter(
-      (v) => v.visibility === "visible",
-    )) {
+    for (const vertex of editablePortraitVertices(figure)) {
       const p = point(vertex.id);
       ctx.beginPath();
       ctx.arc(p.x, p.y, 2.3, 0, Math.PI * 2);
@@ -522,7 +532,10 @@ export async function studioPhotoProject(
   figure: Figure,
   sourceName: string,
   rows: number,
+  workspace?: PhotoProject,
 ) {
+  if (workspace && new TextEncoder().encode(JSON.stringify(workspace)).length > 40 * 1024 * 1024)
+    throw Error('The editable workspace exceeds the 40 MiB portrait transfer limit. Save it separately before reducing its source images.');
   const crop = cropPhoto(photo, figure.rect),
     cut = await cutoutPhoto(crop, figure.mask, true),
     region = figure.traceRect ?? {
@@ -549,10 +562,13 @@ export async function studioPhotoProject(
     pose: figure.pose ?? null,
     planes: figure.pins ?? {},
     surfaceEdits: figure.surfaceEdits ?? {},
-    structure: figure.structureRecords ?? null,
+    structure: await packConstruction(figure.structureRecords),
     traceModel: figure.traceModel ?? null,
+    corpusReferences: figure.corpusReferences ?? [],
+    eyeWords: figure.eyePlan?.words ?? [],
+    authoring: figure.authoring ?? null,
   };
-  if (JSON.stringify({ photoStudy }).length > 262144)
+  if (new TextEncoder().encode(JSON.stringify({ photoStudy })).length > 262144)
     throw Error("Photo construction metadata exceeds Studio's 256 KiB limit. Keep the full Drawloom workspace; this native export was not created.");
   const guides: {
     id: string;
@@ -628,7 +644,9 @@ export async function studioPhotoProject(
       scale: 1,
       rotation: 0,
       opacity: 0.45,
-      visible,
+      // The frame view chooses a semantic guide family. Keep those guides
+      // available, otherwise selecting Planes/Pen silently shows an empty page.
+      visible: visible || ['planes', 'hatch', 'tone'].includes(underlayKind),
       locked: false,
     });
   };
@@ -699,6 +717,9 @@ export async function studioPhotoProject(
     origin: { x: 0, y: 0 },
     paper: "#ffffff",
     ink: "#000000",
+    underlay: { view: 'photo', opacity: 1 },
+    ...(workspace ? { portraitWorkspace: { ...workspace, selected: figure.id,
+      figures: workspace.figures.map(f => f.id === figure.id ? figure : f) } } : {}),
     layers: [
       ...guides,
       {
@@ -744,6 +765,24 @@ export function validatePhotoProject(value: unknown): PhotoProject {
     throw Error("Invalid original photo orientation.");
   const ids = new Set();
   for (const f of v.figures) {
+    if (f.authoring) {
+      const a = f.authoring;
+      if (!Number.isSafeInteger(a.revision) || a.revision < 0 || typeof a.manual !== 'boolean' ||
+          (a.textRevision !== undefined && (!Number.isSafeInteger(a.textRevision) || a.textRevision < 0 || a.textRevision > a.revision)) ||
+          (a.textSettings !== undefined && (typeof a.textSettings !== 'string' || a.textSettings.length > 2048)) ||
+          (a.candidate && (typeof a.candidate.text !== 'string' || a.candidate.text.length > 65536 ||
+            !Number.isSafeInteger(a.candidate.revision) || a.candidate.revision < 0 || a.candidate.revision > a.revision ||
+            typeof a.candidate.settings !== 'string' || a.candidate.settings.length > 2048)))
+        throw Error('Invalid saved portrait text revision.');
+    }
+    if (f.corpusReferences !== undefined && (!Array.isArray(f.corpusReferences) || f.corpusReferences.length > 8 ||
+        f.corpusReferences.some(r => !r || !['pieceId','objectId','label','role','sourceHash'].every(k =>
+          typeof r[k as keyof typeof r] === 'string' && String(r[k as keyof typeof r]).length <= 512) ||
+          !/^[a-f0-9]{64}$/.test(r.sourceHash) || !Array.isArray(r.rows) || !r.rows.length || r.rows.length > 64 ||
+          r.rows.some(p => !p || !Number.isInteger(p.row) || p.row < 0 || p.row > 1024 ||
+            !Number.isFinite(p.x) || p.x < 0 || p.x > 16384 || typeof p.text !== 'string' ||
+            !p.text.length || p.text.length > 4096 || /[\r\n\x00]/.test(p.text)))))
+      throw Error('Invalid saved portrait corpus reference.');
     if (
       !f ||
       typeof f.id !== "string" ||
