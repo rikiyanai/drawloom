@@ -538,12 +538,38 @@ export async function studioPhotoProject(
       figure.traceLayout?.guideHeight ?? Math.ceil(region.height * scale),
     width = Math.max(64, figure.traceLayout?.width ?? guideWidth),
     height = Math.max(64, figure.traceLayout?.height ?? guideHeight);
+  const sourceGuideId = crypto.randomUUID();
+  const photoStudy = {
+    schema: "drawloom.photo-study.v1",
+    sourceGuideId,
+    sourceName,
+    sourceSize: { width: photo.naturalWidth, height: photo.naturalHeight },
+    crop: figure.rect,
+    traceRegion: region,
+    pose: figure.pose ?? null,
+    planes: figure.pins ?? {},
+    surfaceEdits: figure.surfaceEdits ?? {},
+    structure: figure.structureRecords ?? null,
+    traceModel: figure.traceModel ?? null,
+  };
+  if (JSON.stringify({ photoStudy }).length > 262144)
+    throw Error("Photo construction metadata exceeds Studio's 256 KiB limit. Keep the full Drawloom workspace; this native export was not created.");
   const guides: {
     id: string;
     kind: "guide";
     name: string;
     image: string;
-    reference: object;
+    underlayKind: "photo" | "planes" | "hatch" | "tone" | "reference";
+    reference: {
+      kind: "photo-workspace";
+      layer: string;
+      sourceGuideId?: string;
+      sourceName: string;
+      crop: Rect;
+      traceRegion: Rect;
+      cutoutModel: string | null;
+      singleViewEstimate: boolean;
+    };
     registration: object;
     x: number;
     y: number;
@@ -557,6 +583,8 @@ export async function studioPhotoProject(
     canvas: HTMLCanvasElement,
     name: string,
     visible: boolean,
+    underlayKind: "photo" | "planes" | "hatch" | "tone" | "reference",
+    layer: string,
     alreadyCropped = false,
   ) => {
     const sized = newCanvas(width, height);
@@ -573,12 +601,15 @@ export async function studioPhotoProject(
     if (image.length > 4 * 1024 * 1024)
       throw Error("This guide is too large. Reduce the native row count.");
     guides.push({
-      id: crypto.randomUUID(),
+      id: guides.length ? crypto.randomUUID() : sourceGuideId,
       kind: "guide",
       name,
       image,
+      underlayKind,
       reference: {
         kind: "photo-workspace",
+        layer,
+        ...(guides.length ? { sourceGuideId } : {}),
         sourceName,
         crop: figure.rect,
         traceRegion: region,
@@ -601,35 +632,37 @@ export async function studioPhotoProject(
       locked: false,
     });
   };
-  add(crop, "Original crop", false);
-  add(cut, "Selected-person cutout", true);
-  add(faceGuides(cut, figure, "values"), "Four-value study", false);
-  add(faceGuides(cut, figure, "edges"), "Contour study", false);
+  add(crop, "Original crop", false, "photo", "photo");
+  add(cut, "Selected-person cutout", true, "photo", "cutout");
+  add(faceGuides(cut, figure, "values"), "Four-value study", false, "planes", "notan");
+  add(faceGuides(cut, figure, "edges"), "Contour study", false, "hatch", "edges");
   if (figure.pose) {
-    add(faceGuides(cut, figure, "features"), "Facial feature anchors", false);
+    add(faceGuides(cut, figure, "features"), "Facial feature anchors", false, "reference", "features");
     add(
       faceGuides(cut, figure, "planes"),
-      "Editable single-view head planes",
+      "Estimated single-view head plane guide",
       false,
+      "planes",
+      "head-planes",
     );
   }
   if (figure.lineGuide) {
     const line = await loadImage(figure.lineGuide),
       c = newCanvas(line.naturalWidth, line.naturalHeight);
     c.getContext("2d")!.drawImage(line, 0, 0);
-    add(c, "Learned photo contour guide", false, true);
+    add(c, "Learned photo contour guide", false, "hatch", "learned-edges", true);
   }
   if (figure.planeGuide) {
     const image = await loadImage(figure.planeGuide),
       c = newCanvas(image.naturalWidth, image.naturalHeight);
     c.getContext("2d")!.drawImage(image, 0, 0);
-    add(c, "Fitted head plane values before line selection", false);
+    add(c, "Fitted head plane values before line selection", false, "planes", "fitted-plane-values");
   }
   if (figure.structureGuide) {
     const image = await loadImage(figure.structureGuide),
       c = newCanvas(image.naturalWidth, image.naturalHeight);
     c.getContext("2d")!.drawImage(image, 0, 0);
-    add(c, "Plane-selected head structure", false);
+    add(c, "Plane-selected head structure", false, "hatch", "selected-structure");
   }
   if (figure.appearanceMask) {
     const image = await loadImage(figure.appearanceMask),
@@ -639,19 +672,21 @@ export async function studioPhotoProject(
       canvas,
       "Material occlusion evidence after fitted plane lighting",
       false,
+      "reference",
+      "appearance-mask",
     );
   }
   if (figure.facialHairMask) {
     const image = await loadImage(figure.facialHairMask),
       canvas = newCanvas(image.naturalWidth, image.naturalHeight);
     canvas.getContext("2d")!.drawImage(image, 0, 0);
-    add(canvas, "Fitted-plane facial hair material field", false);
+    add(canvas, "Fitted-plane facial hair material field", false, "tone", "facial-hair");
   }
   if (figure.preparedInput) {
     const input = await loadImage(figure.preparedInput),
       c = newCanvas(input.naturalWidth, input.naturalHeight);
     c.getContext("2d")!.drawImage(input, 0, 0);
-    add(c, "Exact model input, aligned to native page", false, true);
+    add(c, "Exact model input, aligned to native page", false, "reference", "prepared-input", true);
   }
   return {
     schema: "studio.native-document.v1",
@@ -668,7 +703,7 @@ export async function studioPhotoProject(
       ...guides,
       {
         id: crypto.randomUUID(),
-        kind: "passage",
+        kind: "passage" as const,
         name: "Native text drawing",
         text: figure.text ?? "",
         x: 0,
@@ -680,14 +715,7 @@ export async function studioPhotoProject(
       },
     ],
     editor: {
-      photoStudy: {
-        sourceName,
-        crop: figure.rect,
-        planes: figure.pins ?? {},
-        surfaceEdits: figure.surfaceEdits ?? {},
-        structure: figure.structureRecords ?? null,
-        traceModel: figure.traceModel ?? null,
-      },
+      photoStudy,
     },
   };
 }

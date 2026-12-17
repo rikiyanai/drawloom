@@ -10,6 +10,7 @@
     "test:study": "node scripts/test-study.mjs",
     "test:deploy": "node --test scripts/test-deploy.mjs",
     "test:planes": "tsx --test scripts/test-planes.ts",
+    "test:photo": "tsx --test scripts/test-photo-workspace.ts",
     "test:planes-ui": "node scripts/test-planes-ui.mjs",
     "measure:planes": "tsx scripts/measure-planes.ts",
     "validate:planes": "tsx scripts/validate-planes-study.ts",

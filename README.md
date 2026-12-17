@@ -38,6 +38,30 @@ npm run export:underdrawing -- portrait.jpg --out ./underdrawing --param edges.m
 
 Options: `--width N` (default 1024, max 2048), `--only ovoid,doveline,notan`, repeatable `--param overlay.key=value`, `--no-photo`, and `--url` to use a running dev server. Each image writes `<out>/<name>/packet.json`, `pose.json` and `layers/<overlay>.png`. Sobel edges are exported as dark lines on white so they multiply cleanly onto paper. Scripts can also call `window.drawloom.exportUnderdrawing()` once `window.drawloom.status()` is `ready`.
 
+## Native portrait handoff to Studio
+
+The `photo-workspace/` route provides selected-subject masking, mask painting,
+estimated head corrections and native text export. Its Studio document now
+assigns explicit Photo / Planes / Pen / Tone / Reference roles to guides and
+links the derived guides to the original-crop layer. Studio can filter those
+views and transform the source group without separating its registered guides.
+The native text remains independent artwork; moving guides does not regenerate
+or silently move corrected text.
+
+The versioned `editor.photoStudy` record retains pose, point corrections,
+surface edits, source image size, crop and trace region. Source size refers to
+the working image passed to export; crop is in working-image coordinates, trace
+region and pose are in crop coordinates, and guide rasters are already mapped
+to native paper. Save the full Drawloom workspace for re-editing: native export
+is not a complete workspace round-trip, and the head-plane image is a raster
+guide rather than editable Studio vertices.
+
+Run `npm run test:photo`. Set `STUDIO_SOURCE_ROOT=/path/to/shallot` for the extra
+test that opens the actual exported document through Studio's native consumer,
+checks roles/group movement and reopens retained construction metadata. Canvas
+IO is simulated in that test; it does not establish visual quality or a manual
+tutorial recording.
+
 ## Stack
 
 Next.js 16 + React 19 + TypeScript, Tailwind v4, `@mediapipe/tasks-vision` Face Landmarker, Zustand.
