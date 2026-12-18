@@ -1123,7 +1123,7 @@ export default function PhotoWorkspace() {
             type="file"
             aria-label="Upload source photo"
             accept="image/jpeg,image/png,image/webp"
-            disabled={busy}
+            disabled={busy || !fontReady}
             onChange={(e) => {
               void open(e.target.files?.[0], "photo");
               e.target.value = "";
@@ -1136,7 +1136,7 @@ export default function PhotoWorkspace() {
             type="file"
             aria-label="Import Drawloom capture photo"
             accept=".json"
-            disabled={busy}
+            disabled={busy || !fontReady}
             onChange={(e) => {
               void open(e.target.files?.[0], "packet");
               e.target.value = "";
@@ -1149,7 +1149,7 @@ export default function PhotoWorkspace() {
             type="file"
             aria-label="Reopen photo workspace"
             accept=".json"
-            disabled={busy}
+            disabled={busy || !fontReady}
             onChange={(e) => {
               void open(e.target.files?.[0], "project");
               e.target.value = "";
@@ -1282,7 +1282,7 @@ export default function PhotoWorkspace() {
           <h2>1 · Crop the individual</h2>
           <p className="muted">
             Drag a rectangle on the original photo. Changing a crop clears its
-            old mask and analysis. Native text is retained and marked stale.
+            old selection point, mask and analysis. Native text is retained and marked stale.
           </p>
           <div className="paper">
             <canvas

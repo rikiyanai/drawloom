@@ -24,6 +24,8 @@ export function patchPortraitFigure(figure: Figure, patch: Partial<Figure>): Fig
   const changed = constructionKeys.some(key => Object.hasOwn(patch, key) &&
     JSON.stringify(patch[key]) !== JSON.stringify(figure[key]));
   const next = { ...figure, ...patch };
+  if (Object.hasOwn(patch, 'rect') && JSON.stringify(patch.rect) !== JSON.stringify(figure.rect) && !Object.hasOwn(patch, 'seed'))
+    next.seed = undefined; // A prompt in the previous crop is not a prompt in the new image.
   if (!changed) return next;
   next.authoring = { ...(figure.authoring ?? { revision: 0, manual: !!figure.text }),
     revision: (figure.authoring?.revision ?? 0) + 1 };

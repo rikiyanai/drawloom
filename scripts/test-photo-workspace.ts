@@ -71,6 +71,17 @@ test('geometry changes preserve the manual drawing and forbid a stale export or 
   assert.equal(patchPortraitFigure(applied, { surfaceEdits: { jaw: { x: .1, y: .2, z: .3 } } }).authoring!.revision, 2);
 });
 
+test('recropping cannot reuse the old subject-selection point while retaining the manual drawing', () => {
+  const f: Figure = {id:'f',name:'Portrait',rect:{x:52,y:445,width:1028,height:1475},seed:{x:500,y:737},text:'manual native'};
+  const rect={x:118,y:466,width:879,height:771};
+  const recropped=patchPortraitFigure(f,{rect});
+  assert.equal(recropped.seed,undefined);
+  assert.equal(recropped.text,f.text);
+  assert.equal(portraitTextStale(recropped,undefined),true);
+  const selected=patchPortraitFigure(f,{rect,seed:{x:440,y:370}});
+  assert.deepEqual(selected.seed,{x:440,y:370});
+});
+
 test('corpus selection rejects pending labels and verifies complete native source and raw spans', async () => {
   const bytes = new TextEncoder().encode('　aｨでﾚ\n　　_ノ\n');
   const hash = createHash('sha256').update(bytes).digest('hex');
