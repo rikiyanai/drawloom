@@ -18,7 +18,7 @@ export function corpusPortraitRegions(jsonl: string): CorpusPortraitRegion[] {
     if (typeof a.piece_id !== 'string' || !sha.test(a.media?.txt_sha256 ?? '') ||
         !/^media\/[\w.-]+\/[\w.-]+\.txt$/.test(a.media?.txt ?? '')) continue;
     for (const object of a.objects ?? []) {
-      if (!['human.face.eye', 'human.face.brow', 'human.face.mouth', 'human.hair'].includes(object.canonical) || object.uncertain ||
+      if (!['human.face', 'human.face.eye', 'human.face.brow', 'human.face.mouth', 'human.hair', 'human.head', 'human.body', 'human.clothing'].includes(object.canonical) || object.uncertain ||
           object.view !== 'raw' || !Array.isArray(object.spans) || !object.spans.length) continue;
       if (!object.spans.every((s: { row: number; col0: number; col1: number; text: string }) =>
         Number.isInteger(s.row) && s.row >= 0 && Number.isInteger(s.col0) && s.col0 >= 0 &&

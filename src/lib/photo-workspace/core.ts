@@ -726,6 +726,7 @@ export async function studioPhotoProject(
         id: crypto.randomUUID(),
         kind: "passage" as const,
         name: "Native text drawing",
+        reference: {kind:'drawloom-photo-native-text',sourceGuideId:guides.find(g=>g.reference.layer==='cutout')?.id??sourceGuideId,sourceRootGuideId:sourceGuideId,manual:figure.authoring?.manual??!!figure.text,constructionRevision:0},
         text: figure.text ?? "",
         x: 0,
         r: 0,

@@ -1,4 +1,5 @@
-import { analyzeFigure, planeFrame, newCanvas, objectMask, cutoutPhoto, portraitRect, type Figure } from './core';
+import {manualPortraitText} from './authoring-state';
+import { analyzeFigure, planeFrame, newCanvas, objectMask, cutoutPhoto, portraitRect, type Figure, type PhotoProject, validatePhotoProject, cropPhoto, loadImage } from './core';
 import { buildPlaneStudy } from './plane-structure';
 import { hairMask } from './hair-tone';
 export { corpusPortraitRegions, verifiedCorpusReference } from './corpus-references';
@@ -9,18 +10,18 @@ type Progress = (message:string)=>void;
 
 export async function pickPhotoPerson(source:HTMLCanvasElement,point:{x:number;y:number},progress:Progress=()=>{}) {
   progress('Isolating the selected person…');
-  const mask=await objectMask(source,point),cutout=await cutoutPhoto(source,mask.toDataURL('image/png'),true);
+  const mask=await objectMask(source,point),cutout=await cutoutPhoto(source,mask.toDataURL('image/png'),false);
   progress('Framing the selected face and shoulders…');
-  const pose=await analyzeFigure(cutout);
+  const pose=await analyzeFigure(await cutoutPhoto(source,mask.toDataURL('image/png'),true));
   return{canvas:cutout,frame:portraitRect({id:'person',name:'Person',pose,rect:{x:0,y:0,width:source.width,height:source.height}})};
 }
 
 /** Shared construction engine. Studio owns source selection, paper, layers,
  * frames, history and persistence; this module has no editor or project store. */
-export async function fitPhotoGuides(source:HTMLCanvasElement, progress:Progress=()=>{}, saved?:Pick<Figure,'pose'|'pins'|'corpusReferences'>) {
+export async function fitPhotoGuides(source:HTMLCanvasElement, progress:Progress=()=>{}, saved?:Pick<Figure,'pose'|'pins'|'surfaceEdits'|'corpusReferences'>) {
   progress('Fitting the photo’s head forms…');
   const pose = saved?.pose ?? await analyzeFigure(source);
-  const figure:Figure={id:'studio-photo',name:'Photo',pose,pins:saved?.pins,corpusReferences:saved?.corpusReferences,rect:{x:0,y:0,width:source.width,height:source.height}};
+  const figure:Figure={id:'studio-photo',name:'Photo',pose,pins:saved?.pins,surfaceEdits:saved?.surfaceEdits,corpusReferences:saved?.corpusReferences,rect:{x:0,y:0,width:source.width,height:source.height}};
   progress('Resolving hair in front of the fitted head…');
   const hair=await hairMask(source,figure.rect);
   return rebuildPhotoGuides({source,figure,hair},progress);
@@ -74,4 +75,47 @@ export async function traceFittedPhoto(fit:Awaited<ReturnType<typeof fitPhotoGui
   m.drawImage(image,0,0);m.drawImage(study.facialHairMaskCanvas,0,0);
   text=addHairTone({text,measure,mask,source,region,guideWidth:width,guideHeight:nativeHeight,amount:style.hairAmount??1,pattern:style.hairPattern??'flow'});
   return{text,model:result.model,constructionGuides:eyePlan.targetGuide?[{image:eyePlan.targetGuide,name:'Fitted eyes and native rows',width,height:nativeHeight,x:left,y:top}]:[],notes:[...study.summary,...eyePlan.notes,...result.warnings],qualification:'Editable photo trace draft; not AAHub-quality acceptance.'};
+}
+
+/** Return to the original photo's crop coordinates. A registered cutout raster
+ * is not an original photograph: retaining it as photo while attaching an
+ * unrelated originalPhoto would break original-resolution crop and mask editing. */
+export async function editablePhotoWorkspace(input:{name:string;figure:Figure;originalPhoto:string;personCutout?:string;personMask?:string;sourceWidth?:number;sourceHeight?:number;text:string;width:number;height:number;factor:number;registration:{x:number;y:number;scale:number;rotation:number};style?:{hairPattern?:string;hairAmount?:number;planeTone?:number}}):Promise<PhotoProject> {
+ const {figure,style,registration:r}=input;
+ if(![input.width,input.height].every(n=>Number.isFinite(n)&&n>=64)||input.width>2048||input.height>4096)throw Error('Portrait handoff requires supported native paper dimensions.');
+ if(![r.x,r.y,r.scale,input.factor].every(Number.isFinite)||r.scale<=0||input.factor<=0||r.rotation!==0)throw Error('This editable handoff requires an unrotated, registered source photo. Save the native project before changing its registration.');
+ const multiplier=input.factor*r.scale,exact={x:-r.x/r.scale,y:-r.y/r.scale,width:input.width/r.scale,height:input.height/r.scale};
+ // The crop editor owns integer source-pixel rectangles. Keep fractional native
+ // framing inside traceRect instead of weakening its saved-crop validation.
+ const rect={x:Math.floor(exact.x),y:Math.floor(exact.y),width:Math.ceil(exact.x+exact.width)-Math.floor(exact.x),height:Math.ceil(exact.y+exact.height)-Math.floor(exact.y)};
+ const offset={x:exact.x-rect.x,y:exact.y-rect.y},point=(p:{x:number;y:number})=>({x:p.x/multiplier+offset.x,y:p.y/multiplier+offset.y});
+ const pose=figure.pose?{...figure.pose,landmarks:figure.pose.landmarks.map(p=>({...point(p),z:p.z/multiplier})),bbox:{cx:figure.pose.bbox.cx/multiplier+offset.x,cy:figure.pose.bbox.cy/multiplier+offset.y,size:figure.pose.bbox.size/multiplier},imageWidth:rect.width,imageHeight:rect.height}:undefined;
+ const settings:PhotoProject['settings']={rows:Math.floor(input.height/17),portrait:true,edgeStrength:1.2,traceMode:'planes',hairPattern:style?.hairPattern??'flow',hairTone:style?.hairAmount??1,planeTone:style?.planeTone??.3,rowPhase:'off'};
+ const selected:Figure={...figure,id:'studio-photo',name:input.name.slice(0,100),rect,pose,pins:Object.fromEntries(Object.entries(figure.pins??{}).map(([id,p])=>[id,point(p)])),traceRect:{...offset,width:exact.width,height:exact.height},traceLayout:{width:input.width,height:input.height,guideWidth:input.width,guideHeight:input.height}};
+ if(input.personMask||input.personCutout){const [cutout,original]=await Promise.all([loadImage((input.personMask??input.personCutout)!),loadImage(input.originalPhoto)]);if(rect.x<0||rect.y<0||rect.x+rect.width>original.naturalWidth||rect.y+rect.height>original.naturalHeight)throw Error('Native paper extends beyond the original photo; retain this native project and reframe the source before this handoff.');if(input.sourceWidth&&input.sourceHeight&&(input.sourceWidth!==original.naturalWidth||input.sourceHeight!==original.naturalHeight))throw Error('The stored cutout was resized relative to its original photo; preserve the native project and reconcile source framing first.');if(cutout.naturalWidth!==original.naturalWidth||cutout.naturalHeight!==original.naturalHeight)throw Error('The isolated source no longer shares the original photo coordinate system.');const crop=cropPhoto(cutout,rect),pixels=crop.getContext('2d')!.getImageData(0,0,crop.width,crop.height).data;if(!input.personMask&&!pixels.some((v,i)=>i%4===3&&v<255))throw Error('This older cutout was flattened onto white. Use Rebuild person mask in Studio before exporting editable mask geometry.');selected.mask=crop.toDataURL('image/png');}
+ Object.assign(selected,manualPortraitText(selected,input.text,settings));
+ return validatePhotoProject({schema:'drawloom.photo-workspace.v1',name:input.name,photo:input.originalPhoto,originalPhoto:input.originalPhoto,figures:[selected],selected:selected.id,settings});
+}
+
+type PhotoConstruction=Pick<Figure,'pose'|'pins'|'surfaceEdits'|'corpusReferences'>;
+function workspaceMapping(workspace:PhotoProject,width:number,height:number,factor:number){
+ const f=workspace.figures.find(f=>f.id===workspace.selected);if(!f)throw Error('Select the portrait in its saved workspace.');
+ const layout=f.traceLayout;if(!layout||layout.width!==width||layout.height!==height||!Number.isFinite(factor)||factor<=0)throw Error('Native paper differs from the retained workspace. Preserve the native project and reconcile its framing before this handoff.');
+ const region=f.traceRect??{x:0,y:0,width:f.rect.width,height:f.rect.height},sx=factor*layout.guideWidth/region.width,sy=factor*layout.guideHeight/region.height;
+ return{f,region,sx,sy,z:Math.sqrt(sx*sy)};
+}
+function mappedConstruction(f:PhotoConstruction,map:(p:{x:number;y:number})=>{x:number;y:number},z:number,imageWidth:number,imageHeight:number):PhotoConstruction {
+ return{pose:f.pose?{...f.pose,landmarks:f.pose.landmarks.map(p=>({...map(p),z:p.z*z})),bbox:{size:f.pose.bbox.size*z,cx:map({x:f.pose.bbox.cx,y:f.pose.bbox.cy}).x,cy:map({x:f.pose.bbox.cx,y:f.pose.bbox.cy}).y},imageWidth,imageHeight}:undefined,pins:Object.fromEntries(Object.entries(f.pins??{}).map(([id,p])=>[id,map(p)])),surfaceEdits:f.surfaceEdits,corpusReferences:f.corpusReferences};
+}
+/** Reuse edited Drawloom construction when Studio fits its registered guide. */
+export function workspacePhotoConstruction(workspace:PhotoProject,width:number,height:number,factor:number):PhotoConstruction {
+ const {f,region,sx,sy,z}=workspaceMapping(workspace,width,height,factor);
+ return mappedConstruction(f,p=>({x:(p.x-region.x)*sx,y:(p.y-region.y)*sy}),z,width*factor,height*factor);
+}
+/** Return the corrected construction and manual drawing; never only its TXT. */
+export function workspaceFromNativeConstruction(workspace:PhotoProject,state:PhotoConstruction&{style?:{hairPattern?:string;hairAmount?:number;planeTone?:number}},width:number,height:number,factor:number,text:string):PhotoProject {
+ const result=structuredClone(workspace),{f,region,sx,sy,z}=workspaceMapping(result,width,height,factor);
+ Object.assign(f,mappedConstruction(state,p=>({x:p.x/sx+region.x,y:p.y/sy+region.y}),1/z,f.rect.width,f.rect.height));
+ if(state.style&&result.settings)result.settings={...result.settings,hairPattern:state.style.hairPattern??result.settings.hairPattern,hairTone:state.style.hairAmount??result.settings.hairTone,planeTone:state.style.planeTone??result.settings.planeTone};
+ Object.assign(f,manualPortraitText(f,text,result.settings));return validatePhotoProject(result);
 }

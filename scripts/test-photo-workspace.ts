@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { patchPortraitFigure, manualPortraitText, generatedPortraitText, portraitTextStale,
   applyPortraitCandidate, assertCurrentPortraitText } from '../src/lib/photo-workspace/authoring-state';
+import {editablePhotoWorkspace,workspacePhotoConstruction,workspaceFromNativeConstruction} from '../src/lib/photo-workspace/studio-engine';
 import { corpusPortraitRegions, verifiedCorpusReference } from '../src/lib/photo-workspace/corpus-references';
 import { packConstruction, unpackConstruction } from '../src/lib/photo-workspace/construction-record';
 import { pathToFileURL } from "node:url";
@@ -80,6 +81,13 @@ test('recropping cannot reuse the old subject-selection point while retaining th
   assert.equal(portraitTextStale(recropped,undefined),true);
   const selected=patchPortraitFigure(f,{rect,seed:{x:440,y:370}});
   assert.deepEqual(selected.seed,{x:440,y:370});
+});
+
+test('whole-face portrait studies retain nose, jaw, neck and clothing labels without admitting uncertain regions', () => {
+  const roles=['human.face','human.hair','human.head','human.body','human.clothing'];
+  const object=(canonical:string,uncertain=false)=>({oid:canonical,label:'Nose / jaw / neck study',canonical,uncertain,view:'raw',spans:[{row:0,col0:0,col1:1,text:'_'}]});
+  const record={schema:'aa.corpus_labelling.annotation.v1',piece_id:'source:1',provenance:{assertion_status:'visually_inspected_interpretation'},media:{txt:'media/test/1.txt',txt_sha256:'a'.repeat(64)},objects:[...roles.map(r=>object(r)),object('human.face',true),object('human.hand')]};
+  assert.deepEqual(corpusPortraitRegions(JSON.stringify(record)).map(r=>r.role),roles);
 });
 
 test('corpus selection rejects pending labels and verifies complete native source and raw spans', async () => {
@@ -254,4 +262,31 @@ test("workspace rejects duplicate figures and invalid saved controls", () => {
       },
     }),
   );
+});
+
+test('native Studio handoff maps corrected head back to original crop coordinates without changing native ink',async()=>{
+ const figure:Figure={id:'f',name:'Head',rect:{x:0,y:0,width:1920,height:1683},pins:{cbl:{x:858,y:1254}},corpusReferences:[{pieceId:'portrait',objectId:'nose',label:'Nose study',role:'human.face',sourceHash:'a'.repeat(64),rows:[{row:0,x:0,text:'.'}]}]};
+ const input={name:'Manual portrait',figure,originalPhoto:'data:image/jpeg;base64,AQ==',text:'native drawing',width:640,height:561,factor:3,registration:{x:-86,y:-339,scale:.7281,rotation:0},style:{hairPattern:'i:;',hairAmount:.7,planeTone:.2}};
+ const project=await editablePhotoWorkspace(input);
+ assert.equal(project.originalPhoto,input.originalPhoto);assert.equal(project.photo,input.originalPhoto);
+ const f=project.figures[0];assert.notEqual(f.pins!.cbl.x,figure.pins!.cbl.x);
+ assert.ok(Math.abs((f.pins!.cbl.x-f.traceRect!.x)*640/f.traceRect!.width-286)<1e-9);assert.ok(Math.abs((f.pins!.cbl.y-f.traceRect!.y)*561/f.traceRect!.height-418)<1e-9);
+ assert.ok(Math.abs((f.rect.x+f.traceRect!.x)*.7281-86)<1e-9);assert.ok(Math.abs((f.rect.y+f.traceRect!.y)*.7281-339)<1e-9);
+ assert.ok(Math.abs(f.traceRect!.width*.7281-640)<1e-9);assert.deepEqual(f.corpusReferences,figure.corpusReferences);assert.equal(f.text,'native drawing');
+ assert.deepEqual(boundedRect(f.rect,1080,1920),f.rect);assert.equal(portraitTextStale(f,project.settings),false);assert.deepEqual(f.traceLayout,{width:640,height:561,guideWidth:640,guideHeight:561});
+ await assert.rejects(editablePhotoWorkspace({...input,width:5000}),/supported native paper/);
+ await assert.rejects(editablePhotoWorkspace({...input,registration:{...input.registration,rotation:12}}),/unrotated/);
+});
+
+test('Drawloom construction returns through native Studio with corrected pins, pose, 3D surface edits and manual ink intact',async()=>{
+ const capture=JSON.parse(readFileSync('scripts/fixtures/planes-registration.json','utf8')).frames[0];
+ const pose={landmarks:capture.landmarks,angles:capture.angles,matrix:[],blendShapes:{},bbox:{cx:960,cy:840,size:900},imageWidth:1920,imageHeight:1683};
+ const figure:Figure={id:'f',name:'Head',rect:{x:0,y:0,width:1920,height:1683},pose,pins:{cbl:{x:858,y:1254}},surfaceEdits:{cbr:{x:.1,y:.2,z:.15}}};
+ const p=await editablePhotoWorkspace({name:'Portrait',figure,originalPhoto:'data:image/jpeg;base64,AQ==',text:'manual before',width:640,height:561,factor:3,registration:{x:-86,y:-339,scale:.7281,rotation:0}});
+ const seed=workspacePhotoConstruction(p,640,561,3);
+ assert.ok(Math.abs(seed.pins!.cbl.x-858)<1e-8);assert.ok(Math.abs(seed.pose!.landmarks[0].x-pose.landmarks[0].x)<1e-8);assert.deepEqual(seed.surfaceEdits,figure.surfaceEdits);
+ seed.pins!.cbl.x+=9;const result=workspaceFromNativeConstruction(p,{...seed,style:{hairPattern:'i:;',hairAmount:.7,planeTone:.2}},640,561,3,'manual after');
+ const back=workspacePhotoConstruction(result,640,561,3);assert.ok(Math.abs(back.pins!.cbl.x-867)<1e-8);assert.deepEqual(back.surfaceEdits,figure.surfaceEdits);
+ assert.equal(result.figures[0].text,'manual after');assert.equal(p.figures[0].text,'manual before');assert.equal(result.settings!.hairTone,.7);assert.equal(portraitTextStale(result.figures[0],result.settings),false);
+ assert.throws(()=>workspacePhotoConstruction(p,800,561,3),/paper differs/);
 });
