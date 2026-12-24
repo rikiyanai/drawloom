@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { NumberField } from "@/components/NumberField";
 import { useEffect, useRef, useState } from "react";
 import { composeNativeWords } from "@/lib/photo-workspace/native-composition";
 import { PlanesMeshPanel } from "@/components/PlanesMeshPanel";
@@ -61,6 +62,7 @@ type View =
   | "structure";
 export default function PhotoWorkspace() {
   const [project, setProject] = useState<PhotoProject | null>(null),
+    kept = useRef<PhotoProject | null>(null),
     [photo, setPhoto] = useState<HTMLImageElement | null>(null),
     [view, setView] = useState<View>("cutout"),
     [busy, setBusy] = useState(false),
@@ -127,6 +129,21 @@ export default function PhotoWorkspace() {
   const activeSettings = { ...project?.settings, rows, portrait, edgeStrength, traceMode };
   const staleText = figure ? portraitTextStale(figure, activeSettings) : false;
   const corpusBase = '/ascii-corpus-gallery/collections/aahub-analyses/corpus-labelling/';
+  // Work lives only in this tab until Save workspace, so leaving with unsaved work asks first.
+  useEffect(() => {
+    if (!project) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      const saved = kept.current;
+      const same =
+        saved &&
+        (Object.keys(project) as (keyof PhotoProject)[]).every(
+          (k) => k === "selected" || saved[k] === project[k],
+        );
+      if (!same) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [project]);
   const readCorpus = async () => {
     const response = await fetch(corpusBase + 'annotations.jsonl');
     if (!response.ok) throw Error('Corpus labels could not be loaded. Open the local portrait desk or use the published corpus alongside your drawing.');
@@ -210,6 +227,7 @@ export default function PhotoWorkspace() {
           setTraceMode(saved.settings.traceMode);
         }
         setProject(saved);
+        kept.current = saved;
         setStatus(
           `Reopened ${saved.figures.length} figures, masks and plane corrections.`,
         );
@@ -1163,7 +1181,8 @@ export default function PhotoWorkspace() {
         </label>
         <button
           disabled={!project || busy}
-          onClick={() =>
+          onClick={() => {
+            kept.current = project;
             save(
               new Blob(
                 [
@@ -1185,8 +1204,8 @@ export default function PhotoWorkspace() {
                 { type: "application/json" },
               ),
               "photo-workspace.json",
-            )
-          }
+            );
+          }}
         >
           Save workspace
         </button>
@@ -1318,14 +1337,12 @@ export default function PhotoWorkspace() {
               (["x", "y", "width", "height"] as const).map((key) => (
                 <label key={key}>
                   {key}
-                  <input
-                    type="number"
-                    aria-label={`Crop ${key}`}
+                  <NumberField
+                    label={`Crop ${key}`}
                     value={figure.rect[key]}
+                    min={0}
                     disabled={busy}
-                    onChange={(e) =>
-                      alterRect({ [key]: Number(e.target.value) })
-                    }
+                    onCommit={(n) => alterRect({ [key]: n })}
                   />
                 </label>
               ))}
@@ -1444,17 +1461,17 @@ export default function PhotoWorkspace() {
                   )
                 }
               />
+              <output>{(project?.settings?.structureDetail ?? 0.55).toFixed(2)}</output>
             </label>
             <label>
               Light bands
-              <input
-                type="number"
-                aria-label="Plane light bands"
-                min="3"
-                max="9"
+              <NumberField
+                label="Plane light bands"
+                min={3}
+                max={9}
                 value={project?.settings?.planeBands ?? 5}
                 disabled={!project || busy}
-                onChange={(e) =>
+                onCommit={(n) =>
                   setProject((p) =>
                     p
                       ? {
@@ -1465,10 +1482,7 @@ export default function PhotoWorkspace() {
                             portrait,
                             edgeStrength,
                             traceMode,
-                            planeBands: Math.max(
-                              3,
-                              Math.min(9, Number(e.target.value)),
-                            ),
+                            planeBands: Math.round(n),
                           },
                         }
                       : p,
@@ -1540,6 +1554,7 @@ export default function PhotoWorkspace() {
                 value={brush}
                 onChange={(e) => setBrush(Number(e.target.value))}
               />
+              <output>{brush} px</output>
             </label>
             <button
               disabled={!figure || busy}
@@ -1611,19 +1626,18 @@ export default function PhotoWorkspace() {
                   {(["x", "y"] as const).map((key) => (
                     <label key={key}>
                       {key}
-                      <input
-                        type="number"
-                        aria-label={`Plane vertex ${key}`}
+                      <NumberField
+                        label={`Plane vertex ${key}`}
                         disabled={busy}
                         value={Math.round(pin[key])}
-                        onChange={(e) => {
+                        onCommit={(n) => {
                           rememberCorrection(figure);
                           update(figure.id, {
                             pins: {
                               ...figure.pins,
                               [vertex]: {
                                 ...pin,
-                                [key]: Number(e.target.value),
+                                [key]: n,
                               },
                             },
                           });
@@ -1681,16 +1695,13 @@ export default function PhotoWorkspace() {
           <div className="actions">
             <label>
               Rows
-              <input
-                type="number"
-                aria-label="Native output rows"
+              <NumberField
+                label="Native output rows"
                 disabled={busy}
-                min="24"
-                max="90"
+                min={24}
+                max={90}
                 value={rows}
-                onChange={(e) =>
-                  setRows(Math.max(24, Math.min(90, Number(e.target.value))))
-                }
+                onCommit={(n) => setRows(Math.round(n))}
               />
             </label>
             <select
@@ -1744,6 +1755,7 @@ export default function PhotoWorkspace() {
                 value={edgeStrength}
                 onChange={(e) => setEdgeStrength(Number(e.target.value))}
               />
+              <output>{edgeStrength.toFixed(1)}</output>
             </label>
           </div>
           <label className="actions">
@@ -1774,6 +1786,7 @@ export default function PhotoWorkspace() {
                 )
               }
             />
+            <output>{(project?.settings?.planeTone ?? 0.3).toFixed(2)}</output>
           </label>
           <label className="actions">
             Hair shadow detail
@@ -1803,6 +1816,7 @@ export default function PhotoWorkspace() {
                 )
               }
             />
+            <output>{(project?.settings?.hairTone ?? 1).toFixed(2)}</output>
           </label>
           <label className="actions">
             <input

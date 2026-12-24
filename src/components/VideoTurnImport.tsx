@@ -1,4 +1,5 @@
 "use client";
+import { NumberField } from "@/components/NumberField";
 import { useEffect, useRef, useState } from "react";
 import { chooseAngles, findTurn, MAX_ANGLES, MIN_ANGLES } from "@/lib/capture/video-turn";
 import type { TurnSample } from "@/lib/capture/video-turn";
@@ -110,7 +111,7 @@ export function VideoTurnImport({ disabled, onDone }: { disabled: boolean; onDon
           {(["Start", "End"] as const).map((name, i) => <label key={name} className="flex gap-3 items-center"><span className="w-10">{name}</span>
             <input type="range" aria-label={`Turn ${name.toLowerCase()}`} min={0} max={length} step={0.1} value={range[i]} className="flex-1" onChange={e => { const value = Number(e.target.value), next: [number, number] = i ? [Math.min(range[0], value), value] : [value, Math.max(range[1], value)]; setRange(next); setShown(value); }} />
             <output className="w-28 text-right">{range[i].toFixed(1)} s · {yawText(range[i])}</output></label>)}
-          <label className="flex gap-3 items-center">Angles <input type="number" aria-label="Number of angles" min={MIN_ANGLES} max={MAX_ANGLES} value={count} onChange={e => setCount(Math.round(Number(e.target.value)))} className="w-16 rounded bg-zinc-900 border border-zinc-700 px-2 py-1" /></label>
+          <label className="flex gap-3 items-center">Angles <NumberField label="Number of angles" min={MIN_ANGLES} max={MAX_ANGLES} value={count} onCommit={n => setCount(Math.round(n))} className="w-16 rounded bg-zinc-900 border border-zinc-700 px-2 py-1" /></label>
           <div className="flex gap-2"><button className={`${button} bg-cyan-900`} disabled={count < MIN_ANGLES || count > MAX_ANGLES || range[1] - range[0] < 0.5} onClick={() => void build()}>Make turn study</button><button className={button} onClick={() => finish(null)}>Cancel</button></div>
         </div>
       </div>}

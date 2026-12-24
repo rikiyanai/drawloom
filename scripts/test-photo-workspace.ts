@@ -7,6 +7,7 @@ import { patchPortraitFigure, manualPortraitText, generatedPortraitText, portrai
 import {editablePhotoWorkspace,workspacePhotoConstruction,workspaceFromNativeConstruction} from '../src/lib/photo-workspace/studio-engine';
 import { corpusPortraitRegions, verifiedCorpusReference } from '../src/lib/photo-workspace/corpus-references';
 import { packConstruction, unpackConstruction } from '../src/lib/photo-workspace/construction-record';
+import { typedNumber } from '../src/lib/typed-number';
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import {
@@ -289,4 +290,12 @@ test('Drawloom construction returns through native Studio with corrected pins, p
  const back=workspacePhotoConstruction(result,640,561,3);assert.ok(Math.abs(back.pins!.cbl.x-867)<1e-8);assert.deepEqual(back.surfaceEdits,figure.surfaceEdits);
  assert.equal(result.figures[0].text,'manual after');assert.equal(p.figures[0].text,'manual before');assert.equal(result.settings!.hairTone,.7);assert.equal(portraitTextStale(result.figures[0],result.settings),false);
  assert.throws(()=>workspacePhotoConstruction(p,800,561,3),/paper differs/);
+});
+
+test('a typed number is judged when finished, not at each key', () => {
+  assert.equal(typedNumber('33', 24, 90), 33);
+  assert.equal(typedNumber('3', 24, 90), 24);
+  assert.equal(typedNumber('879'), 879);
+  assert.equal(typedNumber('  '), null, 'an emptied field is put back');
+  assert.equal(typedNumber('-'), null);
 });
