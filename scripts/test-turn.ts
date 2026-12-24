@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { FaceLandmarker } from '@mediapipe/tasks-vision';
 import { chooseAngles, findTurn, headInPicture, keepPersonAt, pointsOffPerson, smoothMask } from '../src/lib/capture/video-turn';
 import type { TurnSample } from '../src/lib/capture/video-turn';
-import { headContext, initializePlanes, solveFrame } from '../src/lib/planes/solve';
+import { headContext, initializePlanes, readTurnYaws, solveFrame } from '../src/lib/planes/solve';
 import { placePoint, placeTurn } from '../src/lib/planes/turn-registration';
 import { thereAndBack } from '../src/lib/export/turn';
 import { transform } from '../src/lib/planes/types';
@@ -82,5 +82,10 @@ test('all angles together find the depth that one front photo got wrong', () => 
   const miss = (c: ReturnType<typeof headContext>) => { const fit = c.shots['frame-6'].fit, seen = shots['frame-6'].pose.landmarks; return [9, 2, 10, 152].reduce((n, i) => { const q = transform(fit, c.landmarks[i]); return n + Math.hypot(q.x - seen[i].x, q.y - seen[i].y); }, 0) / 4; };
   assert.ok(miss(all) < miss(one) * .4, `${miss(all)} against ${miss(one)}`);
   const round = parseBackup(serializeBackup({ ...session, depth: 'turn' })); assert.equal(round.depth, 'turn'); assert.equal(parseBackup(serializeBackup(session)).depth, undefined);
+});
+test('head directions stay even when single readings bunch up and leap', () => {
+  const truth = Array.from({ length: 24 }, (_, i) => i * 3), wrong = truth.map(y => y < 40 ? y : y < 58 ? 40 + (y - 40) * .4 : 67), shots = truth.map((yaw, i) => { const { pose } = camera(yaw, 200 + i, 500 - i * 3, 700, 2); return { points: pose.landmarks, size: pose.bbox.size, yaw: wrong[i] }; });
+  readTurnYaws(shots).forEach((yaw, i) => assert.ok(Math.abs(yaw - truth[i]) < 1, `${yaw} for ${truth[i]}`));
+  const other = readTurnYaws(truth.map(yaw => { const { pose } = camera(-yaw, 200, 500, 700, 0); return { points: pose.landmarks, size: pose.bbox.size, yaw: -yaw }; })); assert.ok(Math.abs(other[23] + 69) < 1, 'turning the other way keeps its sign');
 });
 test('there and back repeats no end frame', () => { assert.deepEqual(thereAndBack(4), [0, 1, 2, 3, 2, 1]); assert.deepEqual(thereAndBack(2), [0, 1]); });

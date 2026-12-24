@@ -1,5 +1,5 @@
 import { solve3 } from './geometry';
-import { fitSimilarity } from './register';
+import { fitSimilarity, headFrame } from './register';
 import type { Vec3 } from './types';
 
 // The head's depth from every angle of a turn. One front photo only guesses how far the nose, lips
@@ -32,4 +32,17 @@ export function modelFromTurn(front: Vec3[], shots: Vec3[][], triangles: [number
     });
   }
   return model;
+}
+
+/** Head direction in degrees for every moment, read against one head built from the whole turn.
+ *  Single readings bunch up near 47° and then leap to 67°; against a shared head they stay even.
+ *  The frontal reading keeps its own value, so 0° still means looking at the camera. */
+export function turnYaws(readings: { points: Vec3[]; size: number; yaw: number }[], triangles: (reference: Vec3[]) => [number, number, number][]): number[] {
+  if (readings.length < TURN_MODEL_MIN_SHOTS) return readings.map(r => r.yaw);
+  const first = readings.reduce((best, r, i) => Math.abs(r.yaw) < Math.abs(readings[best].yaw) ? i : best, 0), front = headFrame(readings[first].points, readings[first].size).landmarks, mesh = triangles(front);
+  const picked = Array.from({ length: 9 }, (_, i) => Math.round(i * (readings.length - 1) / 8)), model = modelFromTurn(front, [...new Set([first, ...picked])].map(i => readings[i].points), mesh);
+  const turned = readings.map(({ points }) => { const { rotation: r } = fitSimilarity(model.slice(0, 468), points.slice(0, 468), { weights: turnWeights(seenShare(model, points, mesh)) }); return Math.atan2(r[2], Math.hypot(r[0], r[1])) * 180 / Math.PI; });
+  // Which way counts as positive belongs to the face finder; its readings are right about that much.
+  const sign = Math.sign(readings.reduce((n, r, i) => n + (r.yaw - readings[first].yaw) * (turned[i] - turned[first]), 0)) || 1;
+  return turned.map(yaw => readings[first].yaw + sign * (yaw - turned[first]));
 }

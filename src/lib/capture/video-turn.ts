@@ -1,6 +1,6 @@
 // Picking one clean head turn out of a video: which stretch, and which frames.
 // Pure decisions only; reading the video is src/lib/capture/video-reader.ts.
-export type TurnSample = { time: number; angles: { yaw: number; pitch: number; roll: number } | null; faceSize: number; blink: number; sharpness: number; whole: boolean };
+export type TurnSample = { time: number; angles: { yaw: number; pitch: number; roll: number } | null; faceSize: number; blink: number; sharpness: number; whole: boolean; points?: { x: number; y: number; z: number }[]; size?: number };
 export type TurnStretch = { start: number; end: number; from: number; to: number };
 export type TurnChoice = { time: number; yaw: number };
 

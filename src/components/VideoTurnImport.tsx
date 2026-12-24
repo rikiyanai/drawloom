@@ -5,7 +5,7 @@ import type { TurnSample } from "@/lib/capture/video-turn";
 import { bestCutOut, Cancelled, closeVideo, cutOutFrame, GOOD_READING, openVideo, sampleVideo } from "@/lib/capture/video-reader";
 import { useStudies } from "@/lib/capture/study-store";
 import type { StudySession, StudyShot } from "@/lib/capture/study-store";
-import { headContext, initializePlanes, PLANES_ENABLED } from "@/lib/planes/solve";
+import { headContext, initializePlanes, PLANES_ENABLED, readTurnYaws } from "@/lib/planes/solve";
 
 const button = "rounded border border-zinc-700 px-3 py-1.5 text-xs hover:border-cyan-400 disabled:opacity-40";
 type Stage = "idle" | "reading" | "choose" | "building";
@@ -64,6 +64,8 @@ export function VideoTurnImport({ disabled, onDone }: { disabled: boolean; onDon
         const end = await cutOutFrame(source, close[last ? close.length - 1 : 0].time, control.signal); if (end && end.offFace <= GOOD_READING) break;
         close = last ? close.slice(0, -cut) : close.slice(cut); shortened = true;
       }
+      const seen = close.filter(s => s.angles && s.points && s.size), yaws = readTurnYaws(seen.map(s => ({ points: s.points!, size: s.size!, yaw: s.angles!.yaw })));
+      seen.forEach((s, i) => { s.angles = { ...s.angles!, yaw: yaws[i] }; });
       const { chosen, skipped } = chooseAngles(close, count), shots: Record<string, StudyShot> = {}, order: string[] = [], lost: number[] = [...skipped], unsure: number[] = [];
       for (const [i, choice] of chosen.entries()) {
         setLine(`Removing the room: angle ${i + 1} of ${chosen.length}`);
@@ -72,6 +74,8 @@ export function VideoTurnImport({ disabled, onDone }: { disabled: boolean; onDon
         shots[id] = { dataUrl: result.canvas.toDataURL("image/jpeg", 0.92), ...result.pose.angles, capturedAt: Date.now(), pose: result.pose };
       }
       if (order.length < MIN_ANGLES) throw new Error("Too few frames could be separated from the room. Choose another stretch.");
+      // Each saved angle carries the direction read against the shared head, like the choice above.
+      readTurnYaws(order.map(id => ({ points: shots[id].pose!.landmarks, size: shots[id].pose!.bbox.size, yaw: shots[id].pose!.angles.yaw }))).forEach((yaw, i) => { shots[order[i]].yaw = yaw; });
       const session: StudySession = { id: crypto.randomUUID(), name: "Head turn", shots, order, layout: "strip", depth: "turn" };
       if (PLANES_ENABLED) session.planes = initializePlanes(headContext(session));
       if (control.signal.aborted) throw new Cancelled();

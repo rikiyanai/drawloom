@@ -4,7 +4,7 @@ import { graphFaces } from './edit';
 import { fitNeck, neckSides } from './neck';
 import { fitSimilarity, headFrame } from './register';
 import { surfaceTriangles } from './mesh';
-import { modelFromTurn, seenShare, turnWeights, TURN_MODEL_MIN_SHOTS } from './turn-model';
+import { modelFromTurn, seenShare, turnWeights, turnYaws, TURN_MODEL_MIN_SHOTS } from './turn-model';
 import { FaceLandmarker } from '@mediapipe/tasks-vision';
 import { add, sub, mul, dot, cross, unit, mean, normal, depthBuffer, solve3 } from './geometry';
 import { distance, transform } from './types';
@@ -19,6 +19,8 @@ export const PLANES_ENABLED=process.env.NEXT_PUBLIC_DRAWLOOM_PLANES==='1';
 export const CONTROL_LABELS:Record<string,string>={hairline:'Hairline reference (user placed)','ear.top.l':'Ear top (image left)','ear.bottom.l':'Ear bottom (image left)','ear.top.r':'Ear top (image right)','ear.bottom.r':'Ear bottom (image right)',sphc:'Sphere centre',sphr:'Sphere radius',lmtop:'Sphere top',lmbrow:'Brow construction line',lmnose:'Nose-base construction line',lmchin:'Chin construction line',lmearl:'Ear reference (image left)',lmearr:'Ear reference (image right)',lmjawl:'Jaw reference (image left)',lmjawr:'Jaw reference (image right)',nkl0:'Neck top, image left',nkr0:'Neck top, image right',nkl1:'Neck bottom, image left',nkr1:'Neck bottom, image right',nkpit:'Pit of the neck',mastoidl:'Mastoid reference (image left)',mastoidr:'Mastoid reference (image right)',cutlc:'Side-plane centre (image left)',cutlb:'Side-plane top (image left)',cutla:'Side-plane width (image left)',cutrc:'Side-plane centre (image right)',cutrb:'Side-plane top (image right)',cutra:'Side-plane width (image right)',iris0:'Iris centre (image left)',iris1:'Iris centre (image right)',iris0r:'Iris radius (image left)',iris1r:'Iris radius (image right)'};
 type Pose=NonNullable<PoseResult>;
 export type Visibility='visible'|'grazing'|'occluded'|'back'|'uncertain';
+/** The head direction of many moments of one turn, all read against one shared head. */
+export const readTurnYaws=(readings:{points:Vec3[];size:number;yaw:number}[])=>turnYaws(readings,front=>surfaceTriangles(FaceLandmarker.FACE_LANDMARKS_TESSELATION,front));
 type ShotContext={id:string;pose:Pose;fit:Registration;depth:ReturnType<typeof depthBuffer>};
 export type HeadContext={refShotId:string;reference:Pose;origin:Vec3;size:number;landmarks:Vec3[];triangles:[number,number,number][];shots:Record<string,ShotContext>;right:Vec3;up:Vec3;back:Vec3};
 export type SolvedVertex={id:string;label:string;region:Region;x:number;y:number;depth:number;model:Vec3;normal:Vec3;visibility:Visibility;observed:boolean;depthFromPrior:boolean;residualPx:number};

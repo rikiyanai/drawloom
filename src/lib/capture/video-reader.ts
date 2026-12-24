@@ -1,6 +1,6 @@
 import { detectPose } from "../pose/detect";
 import type { PoseResult } from "../pose/detect";
-import { segmentImage } from "../pose/segmenter";
+import { segmentPerson } from "../pose/segmenter";
 import { headInPicture, keepPersonAt, pointsOffPerson, smoothMask } from "./video-turn";
 import type { TurnSample } from "./video-turn";
 
@@ -62,7 +62,7 @@ export async function sampleVideo(video: HTMLVideoElement, start: number, end: n
     const time = start + i * step; await seek(video, time);
     const canvas = frameCanvas(video, 640), pose = await detectPose(canvas);
     samples.push({ time, angles: pose?.angles ?? null, faceSize: pose ? pose.bbox.size / Math.min(canvas.width, canvas.height) : 0,
-      blink: pose ? Math.max(pose.blendShapes.eyeBlinkLeft ?? 0, pose.blendShapes.eyeBlinkRight ?? 0) : 1, sharpness: pose ? faceSharpness(canvas, pose) : 0, whole: !!pose && headInPicture(pose.bbox, pose.angles.yaw, canvas.width, canvas.height) });
+      blink: pose ? Math.max(pose.blendShapes.eyeBlinkLeft ?? 0, pose.blendShapes.eyeBlinkRight ?? 0) : 1, sharpness: pose ? faceSharpness(canvas, pose) : 0, whole: !!pose && headInPicture(pose.bbox, pose.angles.yaw, canvas.width, canvas.height), points: pose?.landmarks, size: pose?.bbox.size });
     progress(i + 1, total);
   }
   return samples;
@@ -75,14 +75,20 @@ async function detectClose(canvas: HTMLCanvasElement, face: Found["bbox"]): Prom
   const pose = await detectPose(crop);
   return pose && { ...pose, landmarks: pose.landmarks.map(p => ({ x: p.x + x, y: p.y + y, z: p.z })), bbox: { ...pose.bbox, cx: pose.bbox.cx + x, cy: pose.bbox.cy + y }, imageWidth: canvas.width, imageHeight: canvas.height };
 }
+// The person finder works on a small copy of what it is given. Looking at the whole picture and up
+// close, each also mirrored, gives the head a finer outline than one look does.
+function personMask(canvas: HTMLCanvasElement, face: Found["bbox"]) {
+  const whole = { x: 0, y: 0, width: canvas.width, height: canvas.height }, close = (times: number) => { const side = Math.round(face.size * times); return { x: Math.round(face.cx - side / 2), y: Math.round(face.cy - side * 0.52), width: side, height: side }; };
+  return segmentPerson(canvas, [whole, { ...whole, mirrored: true }, close(1.9), { ...close(1.9), mirrored: true }, close(2.5)]);
+}
 export type CutOut = { canvas: HTMLCanvasElement; pose: Found; offFace: number };
 /** One frame with the room and any other person painted white. Null when no face is found. */
 export async function cutOutFrame(video: HTMLVideoElement, time: number, signal: AbortSignal, maxSide = MAX_SIDE): Promise<CutOut | null> {
   stopIf(signal); await seek(video, time); stopIf(signal);
   const canvas = frameCanvas(video, maxSide), found = await detectPose(canvas); if (!found) return null;
   const readings: (Found | null)[] = [found, await detectClose(canvas, found.bbox)];
-  const mask = await segmentImage(canvas, 0.7), scale = mask.width / canvas.width;
-  const labels = keepPersonAt(smoothMask(mask.labels, mask.width, mask.height, found.bbox.size * scale * 0.012), mask.width, mask.height, { cx: found.bbox.cx * scale, cy: found.bbox.cy * scale, size: found.bbox.size * scale });
+  const mask = await personMask(canvas, found.bbox), scale = mask.width / canvas.width, face = { cx: found.bbox.cx * scale, cy: found.bbox.cy * scale, size: found.bbox.size * scale };
+  const labels = keepPersonAt(smoothMask(mask.labels, mask.width, mask.height, face.size * 0.008), mask.width, mask.height, face);
   if (!labels.some(Boolean)) return null;
   const ctx = canvas.getContext("2d")!, pixels = ctx.getImageData(0, 0, canvas.width, canvas.height), d = pixels.data;
   for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
