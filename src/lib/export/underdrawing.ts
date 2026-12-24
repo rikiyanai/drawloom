@@ -68,7 +68,7 @@ export type UnderdrawingOptions = {
   targetFaceSize?:number;
 };
 
-async function encode(canvas: HTMLCanvasElement): Promise<{ png: string; sha256: string }> {
+export async function encodePng(canvas: HTMLCanvasElement): Promise<{ png: string; sha256: string }> {
   const blob = await new Promise<Blob>((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encoding failed"))), "image/png")
   );
@@ -129,7 +129,7 @@ export async function buildUnderdrawingPacket(options: UnderdrawingOptions): Pro
 
   const [photoCanvas, photoCtx] = blankCanvas(width, height);
   photoCtx.drawImage(image, 0, 0, width, height);
-  const photo = await encode(photoCanvas);
+  const photo = await encodePng(photoCanvas);
 
   const layers: UnderdrawingLayer[] = [];
   const skipped: UnderdrawingPacket["skipped"] = [];
@@ -161,7 +161,7 @@ export async function buildUnderdrawingPacket(options: UnderdrawingOptions): Pro
       inverted,
       width,
       height,
-      ...(await encode(canvas)),
+      ...(await encodePng(canvas)),
     });
   }
 
@@ -173,11 +173,11 @@ export async function buildUnderdrawingPacket(options: UnderdrawingOptions): Pro
     for(let y=0;y<height;y++)for(let x=0;x<width;x++){const index=(y*width+x)*4,person=mask.labels[Math.floor(y*mask.height/height)*mask.width+Math.floor(x*mask.width/width)]!==0,inside=face[index+3]>0,inBall=inPolygon({x,y},sphereOutline),lum=(.299*d[index]+.587*d[index+1]+.114*d[index+2])/255;
       const dark=lum<.33,mid=lum<.67;d[index]=d[index+1]=d[index+2]=dark?25:120;d[index+3]=person&&(dark&&(inside||inBall)||mid&&inside)?220:0;
     }
-    ctx.putImageData(pixels,0,0);layers.push({id:'review-block-in',name:'Subject-masked head value block-in (experimental)',kind:'overlay',category:'value',enabled:true,params:{levels:3},inverted:false,width,height,...await encode(canvas)});
+    ctx.putImageData(pixels,0,0);layers.push({id:'review-block-in',name:'Subject-masked head value block-in (experimental)',kind:'overlay',category:'value',enabled:true,params:{levels:3},inverted:false,width,height,...await encodePng(canvas)});
   }
   if(planes&&options.reviewConstruction){
     const[canvas,ctx]=blankCanvas(width,height);drawPlanes(ctx,planes,{scale,faces:false,regions:['eye','nose','mouth']});
-    layers.push({id:'review-features',name:'Feature contours (experimental)',kind:'overlay',category:'construction',enabled:true,params:{},inverted:false,width,height,...await encode(canvas)});
+    layers.push({id:'review-features',name:'Feature contours (experimental)',kind:'overlay',category:'construction',enabled:true,params:{},inverted:false,width,height,...await encodePng(canvas)});
     const order=['photo','edges','review-block-in','head-primitives','head-planes','review-features'];layers.sort((a,b)=>(order.includes(a.id)?order.indexOf(a.id):99)-(order.includes(b.id)?order.indexOf(b.id):99));
   }
 

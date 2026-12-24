@@ -23,6 +23,7 @@ export function Studio() {
     installConsoleFilter();
     installDrawloomApi();
     void useStudies.getState().hydrate();
+    if (new URLSearchParams(window.location.search).has("study")) useStudio.getState().setMode("study");
   }, []);
 
   // Prevent the browser from navigating to a dropped image if it lands outside the dropzone.

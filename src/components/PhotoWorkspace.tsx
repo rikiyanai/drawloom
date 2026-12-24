@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { composeNativeWords } from "@/lib/photo-workspace/native-composition";
 import { PlanesMeshPanel } from "@/components/PlanesMeshPanel";
@@ -1101,6 +1102,10 @@ export default function PhotoWorkspace() {
         structure and articulate native text. Large imports use a 2400 px
         working copy; the original stays in the workspace for full-resolution
         crop export.
+      </p>
+      <p>
+        Drawing a head turn instead? <Link href="/?study">Open the Study board</Link>{" "}
+        and start from a video.
       </p>
       <div className="actions">
         <label>

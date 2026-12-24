@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { FaceLandmarker } from '@mediapipe/tasks-vision';
+import { chooseAngles, findTurn, headInPicture, keepPersonAt, pointsOffPerson, smoothMask } from '../src/lib/capture/video-turn';
+import type { TurnSample } from '../src/lib/capture/video-turn';
+import { headContext, initializePlanes, solveFrame } from '../src/lib/planes/solve';
+import { placePoint, placeTurn } from '../src/lib/planes/turn-registration';
+import { thereAndBack } from '../src/lib/export/turn';
+import { transform } from '../src/lib/planes/types';
+import { parseBackup, serializeBackup } from '../src/lib/capture/backup';
+import type { StudySession } from '../src/lib/capture/study-store';
+
+const sample = (time: number, yaw: number | null, more: Partial<TurnSample> = {}): TurnSample => ({ time, angles: yaw === null ? null : { yaw, pitch: 0, roll: 0 }, faceSize: .5, blink: 0, sharpness: 10, whole: true, ...more });
+const sweep = (from: number, to: number, start: number, end: number, n = 40) => Array.from({ length: n }, (_, i) => sample(start + (end - start) * i / (n - 1), from + (to - from) * i / (n - 1)));
+
+test('the widest one-way turn is found; a lost face, a cut or turning back ends it', () => {
+  const samples = [...sweep(1, 61, 0, 5), ...sweep(58, 20, 5.1, 8), sample(8.1, null), ...sweep(-5, 25, 8.2, 11), sample(11.1, 70)];
+  const turn = findTurn(samples)!; assert.equal(turn.start, 0); assert.equal(turn.end, 5); assert.deepEqual([turn.from, turn.to], [1, 61]);
+  const reverse = findTurn(sweep(40, -40, 2, 9))!; assert.deepEqual([reverse.from, reverse.to], [40, -40]);
+  assert.equal(findTurn(sweep(0, 15, 0, 4)), null); assert.equal(findTurn([]), null);
+  assert.equal(findTurn(sweep(0, 60, 0, 4).map(s => ({ ...s, faceSize: .05 }))), null, 'a face too small to draw is not a turn');
+});
+test('a turn with the whole head in the picture beats a wider one that cuts it off', () => {
+  const cut = sweep(-67, 51, 12, 19).map(s => ({ ...s, whole: false })), turn = findTurn([...sweep(1, 58, 0, 5), sample(6, null), ...cut])!;
+  assert.deepEqual([turn.from, turn.to], [1, 58]); assert.equal(findTurn(cut)!.from, -67, 'a cut-off turn is still offered when there is no other');
+  assert.ok(headInPicture({ cx: 560, cy: 900, size: 700 }, 0, 1080, 1920)); assert.ok(!headInPicture({ cx: 560, cy: 900, size: 800 }, -67, 1080, 1920), 'side view: the back of the head runs out on the right'); assert.ok(headInPicture({ cx: 460, cy: 900, size: 700 }, -67, 1080, 1920)); assert.ok(headInPicture({ cx: 540, cy: 900, size: 800 }, 0, 1080, 1920)); assert.ok(!headInPicture({ cx: 540, cy: 300, size: 800 }, 0, 1080, 1920)); assert.ok(!headInPicture({ cx: 200, cy: 900, size: 800 }, 0, 1080, 1920));
+});
+test('a slow clear turn beats a slightly wider one that is blurred by speed', () => {
+  const turn = findTurn([...sweep(1, 58, 0, 5), sample(6, null), ...sweep(-67, -6, 12, 14.4, 13).map(s => ({ ...s, sharpness: 5 }))])!; assert.deepEqual([turn.from, turn.to], [1, 58]);
+});
+test('angles are even and in order, and a blurred or closed-eye frame loses to its neighbour', () => {
+  const samples = sweep(0, 55, 0, 5, 111); samples[20].sharpness = 1; samples[40].blink = 1;
+  const { chosen, skipped } = chooseAngles(samples, 12); assert.equal(chosen.length, 12); assert.deepEqual(skipped, []);
+  chosen.forEach((c, i) => { assert.ok(Math.abs(c.yaw - i * 5) <= 2.6); if (i) assert.ok(c.time > chosen[i - 1].time); });
+  assert.ok(!chosen.some(c => c.time === samples[20].time || c.time === samples[40].time));
+});
+test('an angle without a clear frame is named, and a hopeless stretch is refused', () => {
+  const gap = sweep(0, 55, 0, 5, 111).map(s => s.angles!.yaw > 21 && s.angles!.yaw < 29 ? { ...s, angles: null } : s);
+  const { chosen, skipped } = chooseAngles(gap, 12); assert.equal(chosen.length, 11); assert.deepEqual(skipped, [25]);
+  assert.throws(() => chooseAngles(sweep(0, 10, 0, 5), 12), /less than 20°/); assert.throws(() => chooseAngles(sweep(0, 60, 0, 5, 8), 12), /fewer clear/); assert.throws(() => chooseAngles(gap, 3), /5–12/);
+});
+test('only the person whose face was found stays; another person is background', () => {
+  const width = 12, labels = new Uint8Array(12 * 8); for (let y = 1; y < 7; y++) for (const x of [1, 2, 3, 8, 9, 10]) labels[y * width + x] = 1;
+  const kept = keepPersonAt(labels, width, 8, { cx: 2, cy: 3, size: 4 }); assert.equal(kept.reduce((a, b) => a + b, 0), 18); assert.equal(kept[3 * width + 9], 0);
+  assert.equal(keepPersonAt(labels, width, 8, { cx: 5.5, cy: 0, size: 1 }).some(Boolean), false);
+});
+
+test('smoothing drops a thin scrap and keeps the body where it was', () => {
+  const w = 60, h = 40, labels = new Uint8Array(w * h); for (let y = 8; y < 40; y++) for (let x = 15; x < 40; x++) labels[y * w + x] = 1; for (let x = 40; x < 52; x++) labels[20 * w + x] = 1;
+  const out = smoothMask(labels, w, h, 2); assert.equal(out[20 * w + 48], 0); assert.equal(out[25 * w + 27], 1); assert.equal(out[39 * w + 27], 1, 'the body still reaches the bottom of the picture');
+  const count = out.reduce((a, b) => a + b, 0); assert.ok(Math.abs(count - 25 * 32) < 60, String(count));
+});
+
+test('a face reading that slid off the profile scores worse than one on the face', () => {
+  const labels = new Uint8Array(40 * 40); for (let y = 0; y < 40; y++) for (let x = 0; x < 20; x++) labels[y * 40 + x] = 1; const points = (dx: number) => Array.from({ length: 10 }, (_, i) => ({ x: 8 + i + dx, y: 10 + i }));
+  assert.equal(pointsOffPerson(points(0), labels, 40, 40, 1), 0); assert.equal(pointsOffPerson(points(7), labels, 40, 40, 1), .4); assert.equal(pointsOffPerson([], labels, 40, 40, 1), 1);
+});
+
+// A head made of the tessellation's own points, seen by a camera that drifts, zooms and tilts.
+const head = Array.from({ length: 478 }, (_, i) => { const t = i * 2.399963, y = 1 - 2 * (i + .5) / 478, r = Math.sqrt(1 - y * y); return { x: r * Math.cos(t), y: y * 1.2, z: -Math.abs(r * Math.sin(t)) }; });
+Object.assign(head[234], { x: -1, y: 0, z: 0 }); Object.assign(head[454], { x: 1, y: 0, z: 0 }); Object.assign(head[10], { x: 0, y: -1.2, z: -.1 }); Object.assign(head[152], { x: 0, y: 1.2, z: -.1 }); Object.assign(head[9], { x: 0, y: -.35, z: -.95 }); Object.assign(head[2], { x: 0, y: .35, z: -1 }); Object.assign(head[172], { x: -.6, y: .8, z: -.3 }); Object.assign(head[397], { x: .6, y: .8, z: -.3 });
+const camera = (yaw: number, size: number, x: number, y: number, tilt: number) => { const a = yaw * Math.PI / 180, r = tilt * Math.PI / 180;
+  const landmarks = head.map(p => { const q = { x: Math.cos(a) * p.x + Math.sin(a) * p.z, y: p.y, z: -Math.sin(a) * p.x + Math.cos(a) * p.z }; return { x: x + size * (Math.cos(r) * q.x - Math.sin(r) * q.y), y: y + size * (Math.sin(r) * q.x + Math.cos(r) * q.y), z: size * q.z }; });
+  return { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', yaw, pitch: 0, roll: tilt, capturedAt: 0, pose: { landmarks, blendShapes: {}, angles: { yaw, pitch: 0, roll: tilt }, matrix: [], bbox: { cx: x, cy: y, size: size * 3 }, imageWidth: 1000, imageHeight: 1400 } }; };
+test('the head keeps one size, place and tilt while the camera drifts, and still turns', () => {
+  assert.ok(FaceLandmarker.FACE_LANDMARKS_TESSELATION.length > 0);
+  const session: StudySession = { id: 's', name: 's', layout: 'strip', order: ['frame-1', 'frame-2', 'frame-3'], shots: { 'frame-1': camera(0, 200, 500, 700, 0), 'frame-2': camera(25, 150, 420, 610, 7), 'frame-3': camera(50, 260, 560, 760, -5) } };
+  const context = headContext(session), frames = session.order.map(id => solveFrame(context, initializePlanes(context), id)), placed = placeTurn(context, frames, 800, 1000);
+  const see = (i: number, model: { x: number; y: number; z: number }) => placePoint(placed[i].matrix, transform(context.shots[session.order[i]].fit, model));
+  const ball = frames[0].primitives.sphere, top = { x: ball.center.x + context.up.x * ball.radius, y: ball.center.y + context.up.y * ball.radius, z: ball.center.z + context.up.z * ball.radius };
+  for (const i of [0, 1, 2]) {
+    const c = see(i, ball.center), t = see(i, top); assert.ok(Math.hypot(c.x - 400, c.y - 360) < .01, `centre of ${i}`); assert.ok(Math.hypot(t.x - see(0, top).x, t.y - see(0, top).y) < .5, `size and tilt of ${i}`);
+  }
+  assert.ok(Math.abs(see(2, context.landmarks[9]).x - see(0, context.landmarks[9]).x) > 60, 'the face itself still moves across the page');
+  const half = placeTurn(context, frames, 400, 500); assert.ok(Math.abs(half[1].matrix[4] * 2 - placed[1].matrix[4]) < 1e-6, 'preview and export show the same framing');
+});
+test('all angles together find the depth that one front photo got wrong', () => {
+  const order = Array.from({ length: 6 }, (_, i) => `frame-${i + 1}`), shots = Object.fromEntries(order.map((id, i) => [id, camera(i * 12, 200, 500, 700, 0)]));
+  // The front reading flattens the face: the true shape is known only from the other five.
+  const flat = shots['frame-1'].pose.landmarks.map(p => ({ ...p, z: p.z * .6 })); shots['frame-1'] = { ...shots['frame-1'], pose: { ...shots['frame-1'].pose, landmarks: flat } };
+  const session: StudySession = { id: 't', name: 't', layout: 'strip', order, shots }, one = headContext(session), all = headContext({ ...session, shots: { ...shots }, depth: 'turn' });
+  const miss = (c: ReturnType<typeof headContext>) => { const fit = c.shots['frame-6'].fit, seen = shots['frame-6'].pose.landmarks; return [9, 2, 10, 152].reduce((n, i) => { const q = transform(fit, c.landmarks[i]); return n + Math.hypot(q.x - seen[i].x, q.y - seen[i].y); }, 0) / 4; };
+  assert.ok(miss(all) < miss(one) * .4, `${miss(all)} against ${miss(one)}`);
+  const round = parseBackup(serializeBackup({ ...session, depth: 'turn' })); assert.equal(round.depth, 'turn'); assert.equal(parseBackup(serializeBackup(session)).depth, undefined);
+});
+test('there and back repeats no end frame', () => { assert.deepEqual(thereAndBack(4), [0, 1, 2, 3, 2, 1]); assert.deepEqual(thereAndBack(2), [0, 1]); });

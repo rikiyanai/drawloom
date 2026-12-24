@@ -61,11 +61,11 @@ export async function segmentVideo(video: HTMLVideoElement, timestampMs: number)
 export async function warmupSegmenter(): Promise<void> {
   await init("VIDEO");
 }
-export async function segmentImage(image:HTMLImageElement):Promise<{labels:Uint8Array;width:number;height:number}> {
+export async function segmentImage(image:HTMLImageElement|HTMLCanvasElement,certainty=.5):Promise<{labels:Uint8Array;width:number;height:number}> {
   const segmenter=await init('IMAGE'),result=segmenter.segment(image);
   // The binary model has one foreground-probability channel. Category output
   // in this Tasks build uses 0/255, not a reliable 0/1 person label.
-  try {const mask=result.confidenceMasks?.[0];if(!mask)throw Error('Subject segmentation did not return a foreground mask.');return {labels:Uint8Array.from(mask.getAsFloat32Array(),p=>p>=.5?1:0),width:mask.width,height:mask.height};}
+  try {const mask=result.confidenceMasks?.[0];if(!mask)throw Error('Subject segmentation did not return a foreground mask.');return {labels:Uint8Array.from(mask.getAsFloat32Array(),p=>p>=certainty?1:0),width:mask.width,height:mask.height};}
   finally {result.close();}
 }
 

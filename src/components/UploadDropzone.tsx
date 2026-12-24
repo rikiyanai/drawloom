@@ -10,6 +10,7 @@ export function UploadDropzone() {
 
   const handleFile = useCallback(
     async (file: File) => {
+      if (file.type.startsWith("video/")) { setStatus("error", "That is a video. Open Study board and choose “Open head-turn video”."); return; }
       setStatus("loading");
       const url = URL.createObjectURL(file);
       let img = new Image();

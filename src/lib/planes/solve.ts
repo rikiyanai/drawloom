@@ -4,6 +4,7 @@ import { graphFaces } from './edit';
 import { fitNeck, neckSides } from './neck';
 import { fitSimilarity, headFrame } from './register';
 import { surfaceTriangles } from './mesh';
+import { modelFromTurn, seenShare, turnWeights, TURN_MODEL_MIN_SHOTS } from './turn-model';
 import { FaceLandmarker } from '@mediapipe/tasks-vision';
 import { add, sub, mul, dot, cross, unit, mean, normal, depthBuffer, solve3 } from './geometry';
 import { distance, transform } from './types';
@@ -29,12 +30,19 @@ export function headContext(session:StudySession,requested?:string):HeadContext 
   const refShotId=requested&&valid.includes(requested)?requested:[...valid].sort((a,b)=>Math.abs(session.shots[a].yaw)-Math.abs(session.shots[b].yaw))[0];
   if(!refShotId)throw Error('Capture or import a shot with facial landmarks first.');
   const existing=cache.get(session.shots)?.get(refShotId);if(existing)return existing;
-  const pose=session.shots[refShotId].pose!,head=headFrame(pose.landmarks,pose.bbox.size),landmarks=head.landmarks;
-  const triangles=surfaceTriangles(FaceLandmarker.FACE_LANDMARKS_TESSELATION,landmarks);
+  const pose=session.shots[refShotId].pose!,head=headFrame(pose.landmarks,pose.bbox.size);
+  const triangles=surfaceTriangles(FaceLandmarker.FACE_LANDMARKS_TESSELATION,head.landmarks);
+  // Only a study made from one continuous turn may pool its shots: separate captures can differ in expression.
+  const pooled=session.depth==='turn'&&valid.length>=TURN_MODEL_MIN_SHOTS;
+  const landmarks=pooled?modelFromTurn(head.landmarks,valid.map(id=>session.shots[id].pose!.landmarks),triangles):head.landmarks;
   const right=unit(sub(landmarks[454],landmarks[234])),up0=sub(landmarks[10],landmarks[152]),up=unit(sub(up0,mul(right,dot(up0,right))));
   let back=unit(cross(right,up));if(back.z<0)back=mul(back,-1);
   const shots:Record<string,ShotContext>={};
-  for(const id of valid){const p=session.shots[id].pose!;shots[id]={id,pose:p,fit:fitSimilarity(landmarks.slice(0,468),p.landmarks.slice(0,468)),depth:depthBuffer(p.landmarks,triangles,p.imageWidth,p.imageHeight)};}
+  for(const id of valid){
+    const p=session.shots[id].pose!,fit=fitSimilarity(landmarks.slice(0,468),p.landmarks.slice(0,468),pooled?{weights:turnWeights(seenShare(landmarks,p.landmarks,triangles))}:{});
+    // Hidden-line tests must use the same depth as the lines they judge.
+    shots[id]={id,pose:p,fit,depth:depthBuffer(pooled?landmarks.map(q=>transform(fit,q)):p.landmarks,triangles,p.imageWidth,p.imageHeight)};
+  }
   const context={refShotId,reference:pose,origin:head.origin,size:head.size,landmarks,triangles,shots,right,up,back};
   const map=cache.get(session.shots)??new Map();map.set(refShotId,context);cache.set(session.shots,map);return context;
 }

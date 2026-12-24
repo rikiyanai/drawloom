@@ -7,6 +7,8 @@ import { MAX_BACKUP_BYTES, parseBackup, serializeBackup } from "@/lib/capture/ba
 import { CanvasStage } from "./CanvasStage";
 import { PLANES_ENABLED } from '@/lib/planes/solve';
 import { PlanesEditor } from './PlanesEditor';
+import { VideoTurnImport } from './VideoTurnImport';
+import { TurnExport } from './TurnExport';
 
 const label = (id: string) => CAPTURE_TARGETS.find(t => t.id === id)?.shortLabel ?? id;
 const button = "rounded border border-zinc-700 px-3 py-1.5 text-xs hover:border-cyan-400 disabled:opacity-40";
@@ -94,9 +96,10 @@ export function StudyBoard() {
         {sessions.map(s => <option key={s.id} value={s.id}>{s.name} ({Object.keys(s.shots).length} shots)</option>)}
       </select>
       <button className={button} disabled={!hydrated} onClick={() => useStudio.getState().setMode("webcam")}>Capture / retake</button>
+      <VideoTurnImport disabled={!hydrated} onDone={() => setSelected(null)} />
     </div>
     {(storageError || error) && <p role="alert" className="text-sm text-rose-300">{storageError || error}</p>}
-    {!hydrated ? <p>Loading saved studies…</p> : !session || !order.length ? <div className="space-y-3"><p className="text-zinc-400">Start a five-angle capture in webcam mode. Each shot is saved here automatically.</p><div className="grid grid-cols-2 md:grid-cols-3 gap-3">{CAPTURE_TARGETS.map(target => <div key={target.id} className="rounded border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-400"><div>{target.shortLabel}</div><div className="mt-2 text-xs text-zinc-500">Target yaw {target.yaw}° · not captured</div></div>)}</div></div> : <>
+    {!hydrated ? <p>Loading saved studies…</p> : !session || !order.length ? <div className="space-y-3"><p className="text-zinc-400">Start a five-angle capture in webcam mode, or open a video of a head turning from front to side. Each shot is saved here automatically.</p><div className="grid grid-cols-2 md:grid-cols-3 gap-3">{CAPTURE_TARGETS.map(target => <div key={target.id} className="rounded border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-400"><div>{target.shortLabel}</div><div className="mt-2 text-xs text-zinc-500">Target yaw {target.yaw}° · not captured</div></div>)}</div></div> : <>
       <div className="flex flex-wrap items-center gap-2">
         <input aria-label="Session name" value={session.name} maxLength={80} onChange={e => update({ name: e.target.value })} className="rounded bg-zinc-900 border border-zinc-700 px-2 py-1" />
         {(["grid", "strip"] as const).map(layout => <button key={layout} className={button} aria-pressed={session.layout === layout} onClick={() => update({ layout })}>{layout}</button>)}
@@ -119,6 +122,7 @@ export function StudyBoard() {
           </div>
         </div>)}
       </div>
+      {order.filter(id => session.shots[id].pose).length > 1 && (PLANES_ENABLED ? session.planes && <TurnExport key={`turn-${session.id}`} session={session} /> : <p role="note" className="rounded-xl border border-amber-700 p-3 text-sm">Playing and exporting a turn needs the head-planes tools, which are off. Stop Drawloom and start it again with NEXT_PUBLIC_DRAWLOOM_PLANES=1 in front of the start command.</p>)}
       <h3 className="text-sm">{label(selectedId)} · frozen study</h3>
       {PLANES_ENABLED&&shot?.pose?<PlanesEditor key={session.id} session={session} shotId={selectedId} save={planes=>update({planes})} selectShot={setSelected}/>:<CanvasStage />}
     </>}

@@ -36,6 +36,7 @@ export function parseBackup(text: string): StudySession {
       || ![shot.yaw, shot.pitch, shot.roll, shot.capturedAt].every(finite) || !validPose(shot.pose)) throw new Error(`The ${id} shot has invalid image or pose data.`);
     shots[id] = { dataUrl: shot.dataUrl, yaw: shot.yaw as number, pitch: shot.pitch as number, roll: shot.roll as number, capturedAt: shot.capturedAt as number, pose: shot.pose as StudyShot["pose"] };
   }
+  if (s.depth !== undefined && s.depth !== 'turn') throw new Error('The backup has an unknown depth setting.');
   if(s.planes!==undefined&&value.version!==2)throw new Error('Planes corrections require a version 2 study backup.');
-  return { id: crypto.randomUUID(), name: s.name, shots, order: [...s.order] as string[], layout: s.layout as StudySession["layout"],...(s.planes!==undefined?{planes:parsePlanes(s.planes,s.order as string[])}:{}) };
+  return { id: crypto.randomUUID(), name: s.name, shots, order: [...s.order] as string[], layout: s.layout as StudySession["layout"],...(s.depth === 'turn' ? { depth: 'turn' as const } : {}),...(s.planes!==undefined?{planes:parsePlanes(s.planes,s.order as string[])}:{}) };
 }
