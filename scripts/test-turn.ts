@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { clipMp4 } from "../src/lib/export/clip-mp4";
 import assert from 'node:assert/strict';
 import { FaceLandmarker } from '@mediapipe/tasks-vision';
 import { chooseAngles, findTurn, headInPicture, keepPersonAt, pointsOffPerson, smoothMask } from '../src/lib/capture/video-turn';
@@ -89,3 +90,18 @@ test('head directions stay even when single readings bunch up and leap', () => {
   const other = readTurnYaws(truth.map(yaw => { const { pose } = camera(-yaw, 200, 500, 700, 0); return { points: pose.landmarks, size: pose.bbox.size, yaw: -yaw }; })); assert.ok(Math.abs(other[23] + 69) < 1, 'turning the other way keeps its sign');
 });
 test('there and back repeats no end frame', () => { assert.deepEqual(thereAndBack(4), [0, 1, 2, 3, 2, 1]); assert.deepEqual(thereAndBack(2), [0, 1]); });
+
+test("the clip file keeps every picture for exactly the chosen time", () => {
+  const pictures = Array.from({ length: 44 }, (_, i) => ({ data: new Uint8Array(5 + i).fill(i), key: i % 10 === 0 }));
+  const file = clipMp4({ width: 800, height: 1000, durationMs: 100, avcC: new Uint8Array([1, 66, 224, 40, 255, 225]), pictures });
+  const view = new DataView(file.buffer), found: Record<string, number> = {};
+  const walk = (from: number, to: number) => { let at = from; while (at < to) { const size = view.getUint32(at), name = String.fromCharCode(...file.subarray(at + 4, at + 8)); assert.ok(size >= 8 && at + size <= to, `${name} fits its box`); found[name] = at + 8; if (["moov", "trak", "mdia", "minf", "stbl", "dinf"].includes(name)) walk(at + 8, at + size); at += size; } assert.equal(at, to); };
+  walk(0, file.length);
+  assert.equal(view.getUint32(found.mvhd + 12), 1000); assert.equal(view.getUint32(found.mvhd + 16), 4400);
+  assert.deepEqual([4, 8, 12].map(n => view.getUint32(found.stts + n)), [1, 44, 100]);
+  assert.equal(view.getUint32(found.stsz + 8), 44); assert.equal(view.getUint32(found.stss + 4), 5);
+  let at = view.getUint32(found.stco + 8); assert.equal(at, found.mdat);
+  pictures.forEach((p, i) => { assert.equal(view.getUint32(found.stsz + 12 + i * 4), p.data.length); assert.deepEqual(file.slice(at, at + p.data.length), p.data); at += p.data.length; });
+  assert.equal(at, file.length);
+  assert.throws(() => clipMp4({ width: 8, height: 8, durationMs: 100, avcC: new Uint8Array(), pictures: [] }), /first picture/);
+});

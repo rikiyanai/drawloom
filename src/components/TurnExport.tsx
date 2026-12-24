@@ -5,6 +5,7 @@ import { headContext, solveFrame } from "@/lib/planes/solve";
 import { placeTurn, TURN_HEIGHT, TURN_WIDTH } from "@/lib/planes/turn-registration";
 import { buildTurnPacket, drawTurnLayer, thereAndBack, TURN_LAYERS, TURN_MAX_BYTES } from "@/lib/export/turn";
 import type { TurnAngle, TurnLayerId } from "@/lib/export/turn";
+import { encodeClip } from "@/lib/export/clip-mp4";
 
 const button = "rounded border border-zinc-700 px-3 py-1.5 text-xs hover:border-cyan-400 disabled:opacity-40";
 const VIEW_W = 480, VIEW_H = 600;
@@ -43,11 +44,10 @@ export function TurnExport({ session }: { session: StudySession }) {
     const blob = new Blob([JSON.stringify(packet), "\n"], { type: "application/json" });
     if (blob.size > TURN_MAX_BYTES) throw new Error("This turn is over the 40 MB limit. Make the study again with fewer angles.");
     save(blob, "drawloom-turn.json");
-    return `Saved drawloom-turn.json with ${packet.frames.length} angles. In Studio, open Animation and choose “Import Drawloom turn…”.`;
+    return `Saved drawloom-turn.json with ${packet.frames.length} angles. In Studio, open Frames / GIF and choose “Import Drawloom turn…”.`;
   });
   const exportClip = () => run("Preparing the clip…", async () => {
     const types = ["video/mp4;codecs=avc1.42E028", "video/mp4", "video/webm;codecs=vp9", "video/webm"].filter(t => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t));
-    if (!types.length) throw new Error("This browser cannot record a clip.");
     const canvas = clip.current!, ctx = canvas.getContext("2d")!, pages: HTMLCanvasElement[] = [];
     // Draw every angle at full size first; drawing during the recording would make its timing uneven.
     for (const angle of turn.placed(canvas.width, canvas.height)) {
@@ -55,6 +55,9 @@ export function TurnExport({ session }: { session: StudySession }) {
       draw.fillStyle = "#fff"; draw.fillRect(0, 0, page.width, page.height); for (const { id } of TURN_LAYERS) if (shown.has(id)) draw.drawImage(drawTurnLayer(angle, id, page.width, page.height), 0, 0);
       pages.push(page); setBusy(`Drawing angle ${pages.length} of ${turn.count}…`); await new Promise(resolve => setTimeout(resolve));
     }
+    const encoded = await encodeClip(pages, [...sequence, ...sequence], duration, done => setBusy(`Encoding picture ${done} of ${sequence.length * 2}…`));
+    if (encoded) { save(new Blob([encoded], { type: "video/mp4" }), "drawloom-turn.mp4"); return "Saved drawloom-turn.mp4: two loops with the layers shown here."; }
+    // Older browsers record the canvas live instead; that can hold the first picture and lose the last.
     // A format the browser lists may still record nothing here, so an empty result moves on to the next.
     for (const type of types) {
       setBusy("Recording two loops…"); ctx.drawImage(pages[sequence[0]], 0, 0);
@@ -69,6 +72,7 @@ export function TurnExport({ session }: { session: StudySession }) {
       const made = new Blob(parts, { type }); if (failed || made.size < 2000) continue;
       const name = `drawloom-turn.${type.startsWith("video/mp4") ? "mp4" : "webm"}`; save(made, name); return `Saved ${name}: two loops with the layers shown here.`;
     }
+    if (!types.length) throw new Error("This browser cannot make a clip.");
     throw new Error("This browser recorded an empty clip, so nothing was saved. Keep this window in view and try again.");
   });
   return <section data-testid="turn-export" aria-label="Head turn" className="rounded-xl border border-zinc-700 p-3 flex flex-wrap gap-4 items-start text-sm">
