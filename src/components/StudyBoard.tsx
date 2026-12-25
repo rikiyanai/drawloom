@@ -132,7 +132,7 @@ export function StudyBoard() {
           </div>
         </div>)}
       </div>
-      {order.filter(id => session.shots[id].pose).length > 1 && (PLANES_ENABLED ? session.planes && <TurnExport key={`turn-${session.id}`} session={session} /> : <p role="note" className="rounded-xl border border-amber-700 p-3 text-sm">You can play this turn and export it for Studio in the <a className="underline" href="/drawloom/experimental/?study">experimental editor</a>. It opens the same saved shots on this device.</p>)}
+      {order.filter(id => session.shots[id].pose).length > 1 && (PLANES_ENABLED ? (session.planes ? <TurnExport key={`turn-${session.id}`} session={session} /> : <p role="note" className="rounded-xl border border-amber-700 p-3 text-sm">To play this turn and export it for Studio, press “Start experimental construction” below.</p>) : <p role="note" className="rounded-xl border border-amber-700 p-3 text-sm">You can play this turn and export it for Studio in the <a className="underline" href="/drawloom/experimental/?study">experimental editor</a>. It opens the same saved shots on this device.</p>)}
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-sm">{label(selectedId)} · frozen study</h3>
         {!PLANES_ENABLED && <button className={button} disabled={sending || !shown} onClick={exportToStudio} title="This angle's photo and every overlay as separate layers, for Hatch Studio's Tracing guide">{sending ? "Exporting…" : "Export this angle for Hatch Studio"}</button>}
