@@ -83,17 +83,26 @@ export function chooseAngles(samples: TurnSample[], count: number): { chosen: Tu
   return { chosen, skipped };
 }
 
-/** Keep the one person the found face belongs to; a second person in the room is background. */
-export function keepPersonAt(labels: Uint8Array, width: number, height: number, face: { cx: number; cy: number; size: number }): Uint8Array {
+/** Keep the one person the found face belongs to; a second person in the room is background.
+ *  Separate pieces of up to `scraps` pixels stay as well, for a step that still has to join loose hair. */
+export function keepPersonAt(labels: Uint8Array, width: number, height: number, face: { cx: number; cy: number; size: number }, scraps = 0): Uint8Array {
   const out = new Uint8Array(labels.length), queue: number[] = [], radius = Math.max(1, face.size * 0.2);
   for (let y = Math.max(0, Math.floor(face.cy - radius)); y <= Math.min(height - 1, face.cy + radius); y++)
     for (let x = Math.max(0, Math.floor(face.cx - radius)); x <= Math.min(width - 1, face.cx + radius); x++) {
       const i = y * width + x; if (labels[i] && !out[i]) { out[i] = 1; queue.push(i); }
     }
-  while (queue.length) {
-    const i = queue.pop()!, x = i % width;
-    for (const j of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width])
-      if (j >= 0 && j < labels.length && labels[j] && !out[j]) { out[j] = 1; queue.push(j); }
+  const spread = (piece: number[] | null) => {
+    while (queue.length) {
+      const i = queue.pop()!, x = i % width; piece?.push(i);
+      for (const j of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width])
+        if (j >= 0 && j < labels.length && labels[j] && !out[j]) { out[j] = 1; queue.push(j); }
+    }
+  };
+  spread(null);
+  if (scraps > 0) {
+    const others: number[][] = [];
+    for (let i = 0; i < labels.length; i++) if (labels[i] && !out[i]) { const piece: number[] = []; out[i] = 1; queue.push(i); spread(piece); if (piece.length > scraps) others.push(piece); }
+    for (const piece of others) for (const i of piece) out[i] = 0;
   }
   return out;
 }

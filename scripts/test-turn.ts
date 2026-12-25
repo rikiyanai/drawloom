@@ -126,3 +126,12 @@ test('a loose strand at the front of the hair leaves no spike, and the nose keep
 test('a second turn from the same video gets its own name', () => {
   assert.equal(freshName('Head turn', []), 'Head turn'); assert.equal(freshName('Head turn', ['Head turn', 'Head turn', 'Study 1']), 'Head turn 2'); assert.equal(freshName('Head turn', ['Head turn', 'Head turn 2']), 'Head turn 3');
 });
+
+test('a head close beside this one is removed before the hair is trimmed, and a loose strand stays', () => {
+  const w = 300, h = 160, labels = new Uint8Array(w * h), fill = (x0: number, x1: number, y0: number, y1: number) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) labels[y * w + x] = 1; };
+  fill(40, 140, 20, 160); fill(144, 244, 20, 160); fill(60, 90, 1, 17);
+  const face = { cx: 90, cy: 90, size: 100 }, hair = (_: number, y: number) => y < 60, count = (m: Uint8Array, x0: number) => { let n = 0; for (let i = 0; i < m.length; i++) if (m[i] && i % w >= x0) n++; return n; };
+  assert.ok(count(keepPersonAt(trimHairSpikes(labels, w, h, 6, hair), w, h, face), 150) > 5000, 'the narrow gap is what joins the two');
+  const alone = keepPersonAt(labels, w, h, face, 1500), out = keepPersonAt(trimHairSpikes(alone, w, h, 6, hair), w, h, face);
+  assert.equal(alone[13 * w + 75], 1); assert.equal(count(out, 150), 0); assert.equal(out[13 * w + 75], 1, 'the strand is joined to the hair'); assert.equal(count(keepPersonAt(labels, w, h, face), 150), 0);
+});
