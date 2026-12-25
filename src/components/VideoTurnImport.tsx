@@ -1,7 +1,7 @@
 "use client";
 import { NumberField } from "@/components/NumberField";
 import { useEffect, useRef, useState } from "react";
-import { chooseAngles, findTurn, MAX_ANGLES, MIN_ANGLES } from "@/lib/capture/video-turn";
+import { chooseAngles, findTurn, freshName, MAX_ANGLES, MIN_ANGLES } from "@/lib/capture/video-turn";
 import type { TurnSample } from "@/lib/capture/video-turn";
 import { bestCutOut, Cancelled, closeVideo, cutOutFrame, GOOD_READING, openVideo, sampleVideo } from "@/lib/capture/video-reader";
 import { useStudies } from "@/lib/capture/study-store";
@@ -77,11 +77,11 @@ export function VideoTurnImport({ disabled, onDone }: { disabled: boolean; onDon
       if (order.length < MIN_ANGLES) throw new Error("Too few frames could be separated from the room. Choose another stretch.");
       // Each saved angle carries the direction read against the shared head, like the choice above.
       readTurnYaws(order.map(id => ({ points: shots[id].pose!.landmarks, size: shots[id].pose!.bbox.size, yaw: shots[id].pose!.angles.yaw }))).forEach((yaw, i) => { shots[order[i]].yaw = yaw; });
-      const session: StudySession = { id: crypto.randomUUID(), name: "Head turn", shots, order, layout: "strip", depth: "turn" };
+      const session: StudySession = { id: crypto.randomUUID(), name: freshName("Head turn", useStudies.getState().sessions.map(s => s.name)), shots, order, layout: "strip", depth: "turn" };
       if (PLANES_ENABLED) session.planes = initializePlanes(headContext(session));
       if (control.signal.aborted) throw new Cancelled();
       useStudies.getState().importSession(session); onDone();
-      finish(null); setLine(`Saved ${order.length} angles, ${shots[order[0]].yaw.toFixed(0)}° to ${shots[order[order.length - 1]].yaw.toFixed(0)}°, as a new study.${shortened ? " The turn was shortened to where the face can be read." : ""}${lost.length ? ` No clear frame near ${lost.map(n => `${n}°`).join(", ")}.` : ""}${unsure.length ? ` Check the lines at ${unsure.map(n => `${n}°`).join(", ")}: part of the face reading lies outside the face. Drag its points below, or choose a shorter turn.` : ""}`);
+      finish(null); setLine(`Saved ${order.length} angles, ${shots[order[0]].yaw.toFixed(0)}° to ${shots[order[order.length - 1]].yaw.toFixed(0)}°, as “${session.name}”.${shortened ? " The turn was shortened to where the face can be read." : ""}${lost.length ? ` No clear frame near ${lost.map(n => `${n}°`).join(", ")}.` : ""}${unsure.length ? ` Check the lines at ${unsure.map(n => `${n}°`).join(", ")}: part of the face reading lies outside the face. Drag its points below, or choose a shorter turn.` : ""}`);
     } catch (e) {
       if (abort.current !== control) return;
       setError(e instanceof Error ? e.message : "The study could not be made."); setStage("choose"); setLine("");

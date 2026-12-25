@@ -8,6 +8,17 @@ export type PortraitCorpusReference = {
 };
 const sha = /^[a-f0-9]{64}$/;
 
+type Study = { pieceId: string; objectId: string };
+export const studyKey = (r: Study) => r.pieceId + '/' + r.objectId;
+/** The short number used in recipes, such as 140/o6. */
+export const studyNumber = (r: Study) => r.pieceId.split(':').at(-1) + '/' + r.objectId;
+/** Every typed word must match, in any order: "390 mouth", "140/o6". */
+export function findStudies(regions: CorpusPortraitRegion[], query: string): CorpusPortraitRegion[] {
+  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  return regions.filter(r => { const text = [studyNumber(r), r.label, r.role].join(' ').toLowerCase(); return words.every(w => text.includes(w)); });
+}
+
+
 /** Only accepted, actually labelled native portrait regions are candidates. */
 export function corpusPortraitRegions(jsonl: string): CorpusPortraitRegion[] {
   if (new TextEncoder().encode(jsonl).length > 32 * 1024 * 1024) throw Error('Corpus label file exceeds 32 MiB.');

@@ -1,7 +1,7 @@
 import { detectPose } from "../pose/detect";
 import type { PoseResult } from "../pose/detect";
 import { segmentPerson } from "../pose/segmenter";
-import { headInPicture, keepPersonAt, pointsOffPerson, smoothMask } from "./video-turn";
+import { aboveBrows, headInPicture, keepPersonAt, pointsOffPerson, smoothMask, trimHairSpikes } from "./video-turn";
 import type { TurnSample } from "./video-turn";
 
 // Reads a local video frame by frame in this browser. Nothing is uploaded.
@@ -88,7 +88,8 @@ export async function cutOutFrame(video: HTMLVideoElement, time: number, signal:
   const canvas = frameCanvas(video, maxSide), found = await detectPose(canvas); if (!found) return null;
   const readings: (Found | null)[] = [found, await detectClose(canvas, found.bbox)];
   const mask = await personMask(canvas, found.bbox), scale = mask.width / canvas.width, face = { cx: found.bbox.cx * scale, cy: found.bbox.cy * scale, size: found.bbox.size * scale };
-  const labels = keepPersonAt(smoothMask(mask.labels, mask.width, mask.height, face.size * 0.008), mask.width, mask.height, face);
+  const smooth = smoothMask(mask.labels, mask.width, mask.height, face.size * 0.008), hair = aboveBrows((readings[1] ?? found).landmarks.map(p => ({ x: p.x * scale, y: p.y * scale })));
+  const labels = keepPersonAt(trimHairSpikes(smooth, mask.width, mask.height, face.size * 0.06, hair), mask.width, mask.height, face);
   if (!labels.some(Boolean)) return null;
   const ctx = canvas.getContext("2d")!, pixels = ctx.getImageData(0, 0, canvas.width, canvas.height), d = pixels.data;
   for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {

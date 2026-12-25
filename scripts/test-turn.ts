@@ -2,7 +2,7 @@ import test from 'node:test';
 import { clipMp4 } from "../src/lib/export/clip-mp4";
 import assert from 'node:assert/strict';
 import { FaceLandmarker } from '@mediapipe/tasks-vision';
-import { chooseAngles, findTurn, headInPicture, keepPersonAt, pointsOffPerson, smoothMask } from '../src/lib/capture/video-turn';
+import { aboveBrows, chooseAngles, findTurn, freshName, headInPicture, keepPersonAt, pointsOffPerson, smoothMask, trimHairSpikes } from '../src/lib/capture/video-turn';
 import type { TurnSample } from '../src/lib/capture/video-turn';
 import { headContext, initializePlanes, readTurnYaws, solveFrame } from '../src/lib/planes/solve';
 import { placePoint, placeTurn } from '../src/lib/planes/turn-registration';
@@ -104,4 +104,25 @@ test("the clip file keeps every picture for exactly the chosen time", () => {
   pictures.forEach((p, i) => { assert.equal(view.getUint32(found.stsz + 12 + i * 4), p.data.length); assert.deepEqual(file.slice(at, at + p.data.length), p.data); at += p.data.length; });
   assert.equal(at, file.length);
   assert.throws(() => clipMp4({ width: 8, height: 8, durationMs: 100, avcC: new Uint8Array(), pictures: [] }), /first picture/);
+});
+
+test('a loose strand at the front of the hair leaves no spike, and the nose keeps its point', () => {
+  const w = 160, h = 160, labels = new Uint8Array(w * h), set = (x: number, y: number) => { labels[y * w + x] = 1; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (Math.hypot(x - 70, y - 70) < 50) set(x, y);
+    if (y >= 30 && y < 36 && x >= 70 && x < 138) set(x, y);        // a strand sticking out of the hair
+    if (y >= 92 && y <= 100 && x >= 70 && x < 134 - Math.abs(y - 96) * 3) set(x, y); // a nose, just as thin
+    if (Math.abs(y - 45) < 3 && x > 95) labels[y * w + x] = 0;     // a bite into the hair
+  }
+  const points: { x: number; y: number }[] = []; points[10] = { x: 70, y: 20 }; points[152] = { x: 70, y: 120 }; points[105] = { x: 50, y: 66 }; points[334] = { x: 90, y: 64 };
+  const hair = aboveBrows(points); assert.equal(hair(70, 50), true); assert.equal(hair(70, 62), false);
+  const out = trimHairSpikes(labels, w, h, 6, hair), at = (x: number, y: number) => out[y * w + x];
+  assert.equal(at(130, 33), 0, 'the spike is gone'); assert.equal(at(104, 45), 1, 'the bite is filled'); assert.equal(at(70, 21), 1, 'the crown stays'); assert.equal(at(131, 96), 1, 'the nose is untouched');
+  for (let y = 66; y < h; y++) for (let x = 0; x < w; x++) assert.equal(at(x, y), labels[y * w + x]);
+  // Tilting the head tilts the limit with it.
+  const tilted: { x: number; y: number }[] = []; for (const i of [10, 152, 105, 334]) tilted[i] = { x: -points[i].y, y: points[i].x }; assert.equal(aboveBrows(tilted)(-50, 70), true); assert.equal(aboveBrows(tilted)(-80, 70), false);
+});
+
+test('a second turn from the same video gets its own name', () => {
+  assert.equal(freshName('Head turn', []), 'Head turn'); assert.equal(freshName('Head turn', ['Head turn', 'Head turn', 'Study 1']), 'Head turn 2'); assert.equal(freshName('Head turn', ['Head turn', 'Head turn 2']), 'Head turn 3');
 });

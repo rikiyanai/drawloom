@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { patchPortraitFigure, manualPortraitText, generatedPortraitText, portraitTextStale,
   applyPortraitCandidate, assertCurrentPortraitText } from '../src/lib/photo-workspace/authoring-state';
 import {editablePhotoWorkspace,workspacePhotoConstruction,workspaceFromNativeConstruction} from '../src/lib/photo-workspace/studio-engine';
-import { corpusPortraitRegions, verifiedCorpusReference } from '../src/lib/photo-workspace/corpus-references';
+import { corpusPortraitRegions, findStudies, studyNumber, verifiedCorpusReference } from '../src/lib/photo-workspace/corpus-references';
 import { packConstruction, unpackConstruction } from '../src/lib/photo-workspace/construction-record';
 import { typedNumber } from '../src/lib/typed-number';
 import { pathToFileURL } from "node:url";
@@ -298,4 +298,13 @@ test('a typed number is judged when finished, not at each key', () => {
   assert.equal(typedNumber('879'), 879);
   assert.equal(typedNumber('  '), null, 'an emptied field is put back');
   assert.equal(typedNumber('-'), null);
+});
+
+test('a study is found by its recipe number or by words, in any order', () => {
+  const study = (objectId: string, label: string) => ({ pieceId: 'aahub-mlt:abc:140', objectId, label, role: 'human.face.eye', caption: '', sourceHash: '', textPath: '', spans: [] });
+  const all = [study('o2', 'short bob of hair'), study('o6', "left eye (viewer's left)"), study('o7', 'right eye')];
+  assert.equal(studyNumber(all[1]), '140/o6');
+  const found = (query: string) => findStudies(all, query).map(r => r.objectId);
+  assert.deepEqual(found('140/o6'), ['o6']); assert.deepEqual(found(' EYE left '), ['o6']);
+  assert.deepEqual(found(''), ['o2', 'o6', 'o7']); assert.deepEqual(found('mouth'), []);
 });

@@ -115,6 +115,50 @@ export function smoothMask(labels: Uint8Array, width: number, height: number, ra
   return Uint8Array.from(from, v => v > 0.55 ? 1 : 0);
 }
 
+/** Squared distance from every pixel to the nearest one where `labels` equals `value` (exact, two passes). */
+function distanceTo(labels: Uint8Array, value: 0 | 1, width: number, height: number): Float64Array {
+  const FAR = 1e12, out = new Float64Array(labels.length); for (let i = 0; i < out.length; i++) out[i] = labels[i] === value ? 0 : FAR;
+  const side = Math.max(width, height);
+  const f = new Float64Array(side), v = new Int32Array(side), z = new Float64Array(side + 1);
+  for (const [length, count, step, next] of [[height, width, width, 1], [width, height, 1, width]]) for (let line = 0; line < count; line++) {
+    let k = -1;
+    for (let q = 0; q < length; q++) {
+      f[q] = out[line * next + q * step]; if (f[q] >= FAR) continue;
+      let s = -Infinity;
+      while (k >= 0) { const p = v[k]; s = (f[q] + q * q - f[p] - p * p) / (2 * q - 2 * p); if (s > z[k]) break; k--; s = -Infinity; }
+      v[++k] = q; z[k] = s; z[k + 1] = Infinity;
+    }
+    if (k < 0) continue;
+    for (let q = 0, at = 0; q < length; q++) { while (at < k && z[at + 1] < q) at++; const p = v[at]; out[line * next + q * step] = (q - p) * (q - p) + f[p]; }
+  }
+  return out;
+}
+
+/** The person finder cuts through loose strands at the front of the hair and leaves a spike with a bite
+ *  behind it. Cut spikes and fill bites narrower than twice `radius`, only where `inHair` says so: the
+ *  same step on a nose, lips or chin would blunt the profile. */
+export function trimHairSpikes(labels: Uint8Array, width: number, height: number, radius: number, inHair: (x: number, y: number) => boolean): Uint8Array {
+  // Only the hair and what can reach it are worked on; a whole phone frame is ten times larger.
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (labels[y * width + x] && inHair(x, y)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const out = labels.slice(); if (x1 < 0) return out;
+  const r = Math.max(1, radius), reach = Math.ceil(r * 4) + 1;
+  x0 = Math.max(0, x0 - reach); y0 = Math.max(0, y0 - reach); x1 = Math.min(width - 1, x1 + reach); y1 = Math.min(height - 1, y1 + reach);
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, part = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) part.set(labels.subarray((y + y0) * width + x0, (y + y0) * width + x0 + w), y * w);
+  const shrink = (m: Uint8Array) => Uint8Array.from(distanceTo(m, 0, w, h), d => d > r * r ? 1 : 0), grow = (m: Uint8Array) => Uint8Array.from(distanceTo(m, 1, w, h), d => d <= r * r ? 1 : 0);
+  const even = shrink(grow(grow(shrink(part))));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (inHair(x + x0, y + y0)) out[(y + y0) * width + x + x0] = even[y * w + x];
+  return out;
+}
+
+/** True above the brows, measured along the head's own up direction (MediaPipe points 10, 152, 105, 334). */
+export function aboveBrows(points: { x: number; y: number }[]): (x: number, y: number) => boolean {
+  const top = points[10], chin = points[152], ux = top.x - chin.x, uy = top.y - chin.y, size = Math.hypot(ux, uy) || 1;
+  const up = (x: number, y: number) => (x * ux + y * uy) / size, line = Math.max(up(points[105].x, points[105].y), up(points[334].x, points[334].y)) + size * 0.04;
+  return (x, y) => up(x, y) > line;
+}
+
 /** Share of face points lying off the cut-out person. A face point cannot be in the air beside the
  *  face, so this tells a good reading of a side view from one that slid off the profile. */
 export function pointsOffPerson(points: { x: number; y: number }[], labels: Uint8Array, width: number, height: number, slack: number): number {
@@ -125,4 +169,9 @@ export function pointsOffPerson(points: { x: number; y: number }[], labels: Uint
     if (!on) off++;
   }
   return points.length ? off / points.length : 1;
+}
+
+/** A name no saved study has yet, so two turns from the same video can be told apart in the list. */
+export function freshName(base: string, taken: readonly string[]): string {
+  let name = base; for (let n = 2; taken.includes(name); n++) name = `${base} ${n}`; return name;
 }

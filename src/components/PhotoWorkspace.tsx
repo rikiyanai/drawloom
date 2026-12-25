@@ -1,13 +1,13 @@
 "use client";
 import Link from "next/link";
 import { NumberField } from "@/components/NumberField";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { composeNativeWords } from "@/lib/photo-workspace/native-composition";
 import { PlanesMeshPanel } from "@/components/PlanesMeshPanel";
 import { normalizeNativeSpacing } from "@/lib/photo-workspace/native-spacing";
 import { patchPortraitFigure, portraitTextStale, generatedPortraitText, manualPortraitText,
   applyPortraitCandidate, assertCurrentPortraitText } from '@/lib/photo-workspace/authoring-state';
-import { corpusPortraitRegions, verifiedCorpusReference, type CorpusPortraitRegion } from '@/lib/photo-workspace/corpus-references';
+import { corpusPortraitRegions, findStudies, studyKey, studyNumber, verifiedCorpusReference, type CorpusPortraitRegion, type PortraitCorpusReference } from '@/lib/photo-workspace/corpus-references';
 import {
   mergeMasks,
   analyzeFigure,
@@ -60,6 +60,13 @@ type View =
   | "material"
   | "plane-study"
   | "structure";
+/** Each passage at its own x: joined into plain rows, the forms slide apart. */
+function StudyRows({ rows }: { rows: PortraitCorpusReference["rows"] }) {
+  return <div style={{ overflowX: 'auto', margin: '8px 0' }}><div role="img" aria-label={rows.map(r => r.text).join(' ')} style={{ position: 'relative', height: 17 * (Math.max(...rows.map(r => r.row)) + 1), font: '16px/17px Saitamaar', whiteSpace: 'pre' }}>
+    {rows.map((r, i) => <span key={i} style={{ position: 'absolute', left: r.x, top: r.row * 17 }}>{r.text}</span>)}
+  </div></div>;
+}
+
 export default function PhotoWorkspace() {
   const [project, setProject] = useState<PhotoProject | null>(null),
     kept = useRef<PhotoProject | null>(null),
@@ -88,7 +95,8 @@ export default function PhotoWorkspace() {
     [portrait, setPortrait] = useState(true),
     [edgeStrength, setEdgeStrength] = useState(1.2);
   const [corpusRegions, setCorpusRegions] = useState<CorpusPortraitRegion[]>([]),
-    [corpusRegion, setCorpusRegion] = useState(''), [corpusPreview, setCorpusPreview] = useState('');
+    [corpusRegion, setCorpusRegion] = useState(''), [corpusPreview, setCorpusPreview] = useState(''),
+    [corpusSearch, setCorpusSearch] = useState(''), [corpusStudy, setCorpusStudy] = useState<{ key: string; reference: PortraitCorpusReference } | null>(null);
   const sourceRef = useRef<HTMLCanvasElement>(null),
     cropRef = useRef<HTMLCanvasElement>(null),
     textRef = useRef<HTMLCanvasElement>(null),
@@ -148,18 +156,30 @@ export default function PhotoWorkspace() {
     const response = await fetch(corpusBase + 'annotations.jsonl');
     if (!response.ok) throw Error('Corpus labels could not be loaded. Open the local portrait desk or use the published corpus alongside your drawing.');
     const regions = corpusPortraitRegions(await response.text());
-    setCorpusRegions(regions); setCorpusRegion(regions[0] ? regions[0].pieceId + '/' + regions[0].objectId : '');
+    setCorpusRegions(regions); setCorpusSearch(''); setCorpusRegion(regions[0] ? studyKey(regions[0]) : '');
   };
-  const addCorpus = async () => {
-    if (!figure) return;
-    const region = corpusRegions.find(r => r.pieceId + '/' + r.objectId === corpusRegion);
-    if (!region) throw Error('Choose a labelled portrait region.');
+  const readStudy = async (region: CorpusPortraitRegion) => {
     const response = await fetch(corpusBase + region.textPath);
     if (!response.ok) throw Error('The complete native corpus source is unavailable.');
     const bytes = new Uint8Array(await response.arrayBuffer()), metric = document.createElement('canvas').getContext('2d')!;
     metric.font = '16px Saitamaar';
     const reference = await verifiedCorpusReference(region, bytes, t => Math.round(metric.measureText(t).width));
-    setCorpusPreview(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return { reference, source: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+  };
+  const foundStudies = useMemo(() => findStudies(corpusRegions, corpusSearch), [corpusRegions, corpusSearch]);
+  const chosenStudy = foundStudies.find(r => studyKey(r) === corpusRegion) ?? foundStudies[0];
+  // Shows the study as drawn before it is added.
+  useEffect(() => {
+    let current = true;
+    if (!chosenStudy || !fontReady) return;
+    readStudy(chosenStudy).then(s => { if (current) setCorpusStudy({ key: studyKey(chosenStudy), reference: s.reference }); }, () => {});
+    return () => { current = false; };
+  }, [chosenStudy, fontReady]);
+  const addCorpus = async () => {
+    if (!figure) return;
+    if (!chosenStudy) throw Error('Choose a labelled portrait region.');
+    const { reference, source } = await readStudy(chosenStudy);
+    setCorpusPreview(source);
     const refs = (figure.corpusReferences ?? []).filter(r => r.pieceId !== reference.pieceId || r.objectId !== reference.objectId);
     if (refs.length >= 8) throw Error('Keep at most eight active reference regions for this portrait.');
     update(figure.id, { corpusReferences: [...refs, reference] });
@@ -1666,16 +1686,18 @@ export default function PhotoWorkspace() {
             <summary>Labelled portrait corpus</summary>
             <button disabled={busy} onClick={() => void run(readCorpus)}>Load accepted portrait regions</button>
             {!!corpusRegions.length && <>
-              <select aria-label="Corpus portrait region" value={corpusRegion} disabled={busy} onChange={e => setCorpusRegion(e.target.value)}>
-                {corpusRegions.map(r => <option key={r.pieceId + '/' + r.objectId} value={r.pieceId + '/' + r.objectId}>{r.pieceId.split(':').at(-1)} · {r.label}</option>)}
+              <label style={{ margin: '8px 0 0 8px' }}>Find <input type="search" aria-label="Find portrait study" placeholder="140/o6, nose, hair…" value={corpusSearch} disabled={busy} onChange={e => setCorpusSearch(e.target.value)} style={{ background: '#fff', color: '#111', padding: 5 }} /></label>
+              <select aria-label="Corpus portrait region" value={chosenStudy ? studyKey(chosenStudy) : ''} disabled={busy || !chosenStudy} onChange={e => setCorpusRegion(e.target.value)} style={{ width: '100%', margin: '8px 0' }}>
+                {foundStudies.map(r => <option key={studyKey(r)} value={studyKey(r)}>{studyNumber(r)} · {r.label}</option>)}
               </select>
-              <p>{corpusRegions.find(r => r.pieceId + '/' + r.objectId === corpusRegion)?.caption}</p>
-              <button disabled={busy || !figure || !fontReady} onClick={() => void run(addCorpus)}>Verify source and add reference</button>
+              {chosenStudy ? <p>{chosenStudy.caption}</p> : <p role="status">No study matches. Try a number such as 140/o6, or one word.</p>}
+              {chosenStudy && corpusStudy?.key === studyKey(chosenStudy) && <StudyRows rows={corpusStudy.reference.rows} />}
+              <button disabled={busy || !figure || !fontReady || !chosenStudy} onClick={() => void run(addCorpus)}>Verify source and add reference</button>
             </>}
-            {figure?.corpusReferences?.map(r => <div key={r.pieceId + '/' + r.objectId}>
-              <strong>{r.label}</strong> <code>{r.pieceId} / {r.objectId}</code>
-              <p>Native source SHA256: {r.sourceHash}</p>
-              <pre style={{ fontFamily: 'Saitamaar', fontSize: 16, lineHeight: '17px', whiteSpace: 'pre' }}>{r.rows.map(p => p.text).join('\n')}</pre>
+            {figure?.corpusReferences?.map(r => <div key={studyKey(r)} style={{ marginTop: 10 }}>
+              <strong>Added: {studyNumber(r)} · {r.label}</strong>
+              <StudyRows rows={r.rows} />
+              <p className="muted" style={{ overflowWrap: 'anywhere' }}>Source {r.pieceId} · SHA256 {r.sourceHash}</p>
               <button disabled={busy} onClick={() => update(figure.id, { corpusReferences: figure.corpusReferences!.filter(p => p !== r) })}>Remove this reference</button>
             </div>)}
             {!!corpusPreview && <details><summary>Complete native reference context</summary><pre style={{ fontFamily: 'Saitamaar', fontSize: 16, lineHeight: '17px', whiteSpace: 'pre', overflow: 'auto' }}>{corpusPreview}</pre></details>}
