@@ -84,10 +84,13 @@ export function Studio() {
               split + skull
             </button>
           </div>
-          {status === "ready" && pose && (
+          {/* Stays in place while a moving head loses and finds its face; removing it re-wrapped the header and moved the page. */}
+          {(status === "ready" || status === "no-face") && (
             <button
-              onClick={() => downloadMediaPipeFramePacket(pose)}
-              className="text-xs px-3 py-1.5 rounded border border-zinc-700 hover:border-cyan-500 hover:text-cyan-400 font-mono"
+              disabled={status !== "ready" || !pose}
+              onClick={() => pose && downloadMediaPipeFramePacket(pose)}
+              title={status === "ready" && pose ? undefined : "Needs a visible face"}
+              className="text-xs px-3 py-1.5 rounded border border-zinc-700 enabled:hover:border-cyan-500 enabled:hover:text-cyan-400 disabled:opacity-40 font-mono"
             >
               export MediaPipe JSON
             </button>
