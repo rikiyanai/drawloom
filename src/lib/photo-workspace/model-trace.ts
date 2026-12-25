@@ -6,6 +6,20 @@ type Manifest = { model: string; revision: string; inputRowPitch: number; vocabu
 export type TracePhotoOptions = {
   width?: number; rows?: number; mode?: 'prepared-lines' | 'edges' | 'values'; contrast?: number;
   lineThreshold?: number; thinLines?: boolean; postThinInk?:HTMLCanvasElement;
+  /** Characters the model may not use; its next choice at the same place is taken. */
+  avoidCharacters?: string;
+  /** Also compare every candidate character's own ink with the guide, by this weight. 0 or absent keeps the plain greedy choice. */
+  fitWeight?: number;
+  /** Characters expected at native x and row, e.g. the previous frame's marks moved with the subject.
+   * With fitWeight, the same character within 3 px of its expected place gains `priorWeight`. */
+  prior?: { text: string; x: number; row: number }[];
+  priorWeight?: number;
+  /** Also allow U+200A (1 px) in gaps, for animation frames whose marks must follow a small motion. Not for AAHub text. */
+  fineGaps?: boolean;
+  /** With fitWeight, a cost for every character drawn: one long stroke then wins over several small ones. */
+  markCost?: number;
+  /** Receives the learned scores, so spellEvidence can spell the same page again without running the model. */
+  onEvidence?: (evidence: TraceEvidence) => void;
   signal?: AbortSignal; onProgress?: (message: string, fraction: number) => void;
 };
 export type ModelTrace = {
@@ -49,6 +63,89 @@ async function thinGuoHall(ink: Uint8Array, width: number, height: number, signa
     stop(signal);
     if (++rounds % 8 === 0) await yieldFrame();
   } while (changed);
+}
+
+/** Score of one character's real ink on the guide: pixels within 1 px of guide ink count for it,
+ * pixels away from it count double against it. */
+function glyphFit(input: Float32Array, width: number, rows: number, manifest: Manifest, weight: number) {
+  const height = rows*17, near = new Uint8Array(width*height), guide = new Uint8Array(width*height);
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) if (input[Math.min(rows*18-1,Math.round(y*18/17))*width+x] > .5) guide[y*width+x] = 1;
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) if (guide[y*width+x])
+    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) { const p=y+dy, q=x+dx; if (p>=0&&p<height&&q>=0&&q<width) near[p*width+q] = 1; }
+  const marks = manifest.vocabulary.map((char, i) => {
+    const advance = manifest.advances[i], cell = document.createElement('canvas'); cell.width = advance+2; cell.height = 17;
+    const ctx = cell.getContext('2d', {willReadFrequently:true})!; ctx.fillStyle = '#fff'; ctx.fillRect(0,0,advance+2,17);
+    ctx.fillStyle = '#000'; ctx.font = '16px Saitamaar'; ctx.textBaseline = 'alphabetic'; ctx.fillText(char,0,14);
+    const data = ctx.getImageData(0,0,advance+2,17).data, ink: number[] = [];
+    for (let y=0;y<17;y++) for (let x=0;x<advance+2;x++) if (data[(y*(advance+2)+x)*4] < 128) ink.push(x,y);
+    return ink;
+  });
+  return (index: number, px: number, row: number) => {
+    if (index < 2) { // a gap costs the guide ink it passes over
+      let passed = 0;
+      for (let y=row*17;y<row*17+17;y++) for (let x=px;x<Math.min(width,px+manifest.advances[index]);x++) passed += guide[y*width+x];
+      return -1.5*weight*passed;
+    }
+    const ink = marks[index]; let on = 0;
+    for (let i=0;i<ink.length;i+=2) { const x=px+ink[i]; if (x<width && near[(row*17+ink[i+1])*width+x]) on++; }
+    // A mark with most of its ink on empty paper is not a reading of the guide, only a filler.
+    return on*3 < ink.length ? -Infinity : weight*(3*on-ink.length);
+  };
+}
+
+export type TraceEvidence = { width: number; rows: number; guide: Float32Array; blank: Float32Array; chars: Float32Array; vocabulary: string[]; advances: number[] };
+
+/** Spell the rows of one page from saved learned scores; the same choice tracePhoto makes with fitWeight. */
+export function spellEvidence(evidence: TraceEvidence, options: Pick<TracePhotoOptions,'avoidCharacters'|'fitWeight'|'prior'|'priorWeight'|'fineGaps'|'markCost'> & { fitWeight: number }): string {
+  const avoid = new Set(options.avoidCharacters ?? ''), manifest = evidence as unknown as Manifest;
+  const allowed = evidence.vocabulary.slice(2).flatMap((char,k)=>avoid.has(char)?[]:[k]);
+  if (!allowed.length) throw Error('Leave the model at least one character to draw with.');
+  const fit = withPrior(glyphFit(evidence.guide,evidence.width,evidence.rows,manifest,options.fitWeight),manifest,options.prior,options.priorWeight ?? 2);
+  return Array.from({length:evidence.rows},(_,row)=>bestRow(row,evidence.width,manifest,evidence.blank,evidence.chars,allowed,fit,options.fineGaps,options.markCost)).join('\n');
+}
+
+function withPrior(fit: (index: number, px: number, row: number) => number, manifest: Manifest, prior: TracePhotoOptions['prior'], weight: number) {
+  if (!prior?.length) return fit;
+  const places = new Map<string, number[]>();
+  for (const mark of prior) { const key = mark.row+mark.text; places.set(key,[...(places.get(key)??[]),mark.x]); }
+  return (index: number, px: number, row: number) => {
+    const score = fit(index,px,row);
+    if (index < 2 || score === -Infinity) return score;
+    let bonus = 0;
+    for (const x of places.get(row+manifest.vocabulary[index])??[]) { const near = Math.abs(x-px); if (near <= 3) bonus += weight*(1-near/6); }
+    return score+bonus;
+  };
+}
+
+/** The best whole row instead of the left-to-right greedy one: the learned probabilities and the ink fit are
+ * added up over every spelling of the row. Gaps use only the full space and a single half space after another
+ * character, never first in the row and never doubled, so the text keeps its place in every AA viewer. */
+function bestRow(row: number, width: number, manifest: Manifest, blank: ArrayLike<number>, chars: ArrayLike<number>, allowed: number[], fit: (index: number, px: number, row: number) => number, fineGaps = false, markCost = 0) {
+  const HAIR = 32767, size = width+17, gap = (p: number) => Math.log(Math.max(1e-4,p)), log = (p: number) => Math.log(p+1e-7);
+  // Two states per pen position: 1 = the last character was a half space (or the row has not begun).
+  const score = [new Float64Array(size).fill(-Infinity), new Float64Array(size).fill(-Infinity)];
+  const from = [new Int32Array(size), new Int32Array(size)], used = [new Int16Array(size).fill(-1), new Int16Array(size).fill(-1)];
+  score[1][0] = 0;
+  const put = (state: number, px: number, next: number, value: number, index: number, before: number) => {
+    if (value > score[state][next]) { score[state][next] = value; from[state][next] = px*2+before; used[state][next] = index; }
+  };
+  for (let px=0;px<width;px++) {
+    const before = score[0][px] >= score[1][px] ? 0 : 1, start = score[before][px];
+    if (start === -Infinity) continue;
+    const b = (row*width+px)*3, c = (row*width+px)*322;
+    put(0,px,px+manifest.advances[0],start+gap(blank[b])+fit(0,px,row),0,before);
+    if (score[0][px] > -Infinity) put(1,px,px+manifest.advances[1],score[0][px]+gap(blank[b+1])+fit(1,px,row),1,0);
+    if (fineGaps) put(0,px,px+1,start-.4,HAIR,before);
+    for (const k of allowed) {
+      const next = px+manifest.advances[k+2]; if (next > width) continue;
+      put(0,px,next,start+log(blank[b+2]*chars[c+k])+fit(k+2,px,row)-markCost,k+2,before);
+    }
+  }
+  let state = 0, px = 0, best = -Infinity;
+  for (let end=width;end<size;end++) for (const s of [0,1]) if (score[s][end] > best) { best = score[s][end]; state = s; px = end; }
+  let line = '';
+  while (px > 0) { const index = used[state][px], back = from[state][px]; line = (index === HAIR ? '\u200a' : manifest.vocabulary[index])+line; px = back>>1; state = back&1; }
+  return line.trimEnd();
 }
 
 async function load(): Promise<Loaded> {
@@ -143,8 +240,14 @@ export async function tracePhoto(source: HTMLCanvasElement, options: TracePhotoO
     await step(a=>tf.slice(a,[0,0,0,0],[1,a.shape[1],a.shape[2]-16,512]));
     blank=tf.tidy(()=>tf.softmax(conv(x!,9),-1));chars=tf.tidy(()=>tf.softmax(conv(x!,10),-1));x.dispose();x=undefined;
     const [bData,cData]=await Promise.all([blank.data(),chars.data()]);stop(options.signal);
+    options.onEvidence?.({width,rows,guide:input,blank:bData as Float32Array,chars:cData as Float32Array,vocabulary:manifest.vocabulary,advances:manifest.advances});
     const lines:string[]=[];
+    const avoid=new Set(options.avoidCharacters ?? '');
+    const allowed=manifest.vocabulary.slice(2).flatMap((char,k)=>avoid.has(char)?[]:[k]);
+    if(!allowed.length)throw Error('Leave the model at least one character to draw with.');
+    const fit=options.fitWeight ? withPrior(glyphFit(input,width,rows,manifest,options.fitWeight),manifest,options.prior,options.priorWeight ?? 2) : undefined;
     for(let r=0;r<rows;r++) {
+      if(fit){lines.push(bestRow(r,width,manifest,bData,cData,allowed,fit,options.fineGaps,options.markCost));continue;}
       let line='';
       for(let px=0;px<width;) {
         const i=r*width+px, b=i*3, c=i*322;
@@ -153,6 +256,8 @@ export async function tracePhoto(source: HTMLCanvasElement, options: TracePhotoO
         let probability=bData[b+2]*best;
         if(bData[b]>=probability){kind=0;probability=bData[b];}
         if(bData[b+1]>probability)kind=1;
+        // Whether ink belongs here stays the model's own decision; only the spelling moves on.
+        if(kind===2&&avoid.has(manifest.vocabulary[bestIndex+2]))bestIndex=allowed.reduce((a,k)=>cData[c+k]>cData[c+a]?k:a);
         const index=kind===2?bestIndex+2:kind;
         line+=manifest.vocabulary[index];px+=manifest.advances[index];
       }

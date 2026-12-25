@@ -3,6 +3,7 @@ import { analyzeFigure, planeFrame, newCanvas, objectMask, cutoutPhoto, portrait
 import { buildPlaneStudy } from './plane-structure';
 import { hairMask } from './hair-tone';
 export { corpusPortraitRegions, verifiedCorpusReference } from './corpus-references';
+export { tracePreparedLines } from './prepared-line-trace';
 import { editablePortraitVertices } from './core';
 
 export const STUDIO_ENGINE_VERSION = 'drawloom.studio-photo.v3-editable-construction';
