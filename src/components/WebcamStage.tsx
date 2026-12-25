@@ -11,14 +11,22 @@ import {
   CAPTURE_TARGETS,
   type CaptureAssessment,
   type FrameQuality,
+  openTargetAt,
 } from "@/lib/capture/pose-session";
 
 import { useStudies, type StudyShot } from "@/lib/capture/study-store";
+import { bodyOnView, flipIfMirror, poseOnView } from "@/lib/capture/live-view";
 
 const MAX_W = 1100;
 const CAPTURE_HOLD_MS = 850;
+const LIVE_RECORDING_HEIGHT = 960;
 
-export function WebcamStage({ children }: { children?: React.ReactNode }) {
+export function WebcamStage({ children, source = "webcam" }: { children?: React.ReactNode; source?: "webcam" | "recording" }) {
+  const recording = source === "recording";
+  const mirror = !recording;
+  const [file, setFile] = useState<File | null>(null);
+  const [clock, setClock] = useState({ time: 0, duration: 0 });
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef<number | null>(null);
@@ -75,7 +83,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
 
   const startGuide = useCallback(() => {
     useStudies.getState().newSession();
-    setPaused(false);
+    if (!recording) setPaused(false);
     pausedRef.current = false;
     setTargetIndex(0);
     targetIndexRef.current = 0;
@@ -85,7 +93,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
     setHoldProgress(0);
     setGuideActive(true);
     guideActiveRef.current = true;
-  }, []);
+  }, [recording]);
 
   const stopGuide = useCallback(() => {
     setGuideActive(false);
@@ -96,7 +104,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
 
   const retakeTarget = useCallback((index: number) => {
     const target = CAPTURE_TARGETS[index];
-    setPaused(false);
+    if (!recording) setPaused(false);
     pausedRef.current = false;
     setTargetIndex(index);
     targetIndexRef.current = index;
@@ -105,13 +113,17 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
     setHoldProgress(0);
     setGuideActive(true);
     guideActiveRef.current = true;
-  }, []);
+  }, [recording]);
 
   // Keep pausedRef in sync so the RAF loop sees the latest value
   // without re-subscribing through useEffect deps.
+  // A recording is paused itself, so overlays and the skull keep answering on the held picture.
   useEffect(() => {
-    pausedRef.current = paused;
-  }, [paused]);
+    if (!recording) { pausedRef.current = paused; return; }
+    const video = videoRef.current;
+    if (!video || !running) return;
+    if (paused) video.pause(); else void video.play().catch(() => setPaused(true));
+  }, [paused, recording, running]);
 
   const handlePauseToggle = useCallback(() => {
     setPaused((p) => !p);
@@ -142,6 +154,9 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     let stream: MediaStream | null = null;
+    let url: string | null = null;
+    if (recording && !file) return;
+    poseRef.current = null;
 
     (async () => {
       try {
@@ -150,6 +165,26 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
         // background-blur toggle doesn't stall the render loop. Failure is OK
         // here — segmenter only matters if the user enables bg blur.
         warmupSegmenter().catch(() => {});
+        if (cancelled) return;
+        if (file) {
+          const video = videoRef.current;
+          if (!video) return;
+          url = URL.createObjectURL(file);
+          video.loop = true;
+          const opened = new Promise<void>((resolve, reject) => {
+            video.onloadeddata = () => resolve();
+            video.onerror = () => reject(new Error("This browser cannot open that video. Export it as an H.264 MP4 and choose it again."));
+          });
+          video.src = url;
+          await opened;
+          if (cancelled) return;
+          if (!video.videoWidth) throw new Error("That file has no readable picture track.");
+          setClock({ time: 0, duration: Number.isFinite(video.duration) ? video.duration : 0 });
+          await video.play();
+          setRunning(true);
+          loop();
+          return;
+        }
         stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
@@ -165,7 +200,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
         setRunning(true);
         loop();
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Webcam access denied");
+        if (!cancelled) setError(err instanceof Error ? err.message : recording ? "The video could not be played" : "Webcam access denied");
       }
     })();
 
@@ -190,8 +225,13 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
         return;
       }
       const scale = Math.min(1, MAX_W / vw);
-      const w = Math.round(vw * scale);
-      const h = Math.round(vh * scale);
+      // The saved shot keeps this size. An upright recording is shown much smaller, so the live
+      // picture is made at that smaller size: otherwise the overlay lines shrink until they vanish.
+      const shotW = Math.round(vw * scale);
+      const shotH = Math.round(vh * scale);
+      const shown = recording ? Math.min(1, LIVE_RECORDING_HEIGHT / shotH) : 1;
+      const w = Math.round(shotW * shown);
+      const h = Math.round(shotH * shown);
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
 
@@ -215,8 +255,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
       // Background-blur path: blurred copy of the whole frame, then composite
       // the in-focus person area on top using the segmentation mask.
       ctx.save();
-      ctx.translate(w, 0);
-      ctx.scale(-1, 1);
+      flipIfMirror(ctx, w, mirror);
       const baseFilter = filters.grayscale ? "grayscale(1)" : "none";
 
       if (filters.bgBlur) {
@@ -265,16 +304,14 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
           bctx.clearRect(0, 0, w, h);
           // Draw sharp video (with grayscale if active), mirrored
           bctx.save();
-          bctx.translate(w, 0);
-          bctx.scale(-1, 1);
+          flipIfMirror(bctx, w, mirror);
           bctx.filter = baseFilter;
           bctx.drawImage(video, 0, 0, w, h);
           bctx.restore();
           // Clip to person mask using compositing
           bctx.globalCompositeOperation = "destination-in";
           bctx.save();
-          bctx.translate(w, 0);
-          bctx.scale(-1, 1);
+          flipIfMirror(bctx, w, mirror);
           bctx.drawImage(mc, 0, 0, w, h);
           bctx.restore();
           bctx.globalCompositeOperation = "source-over";
@@ -294,25 +331,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
               poseRef.current = null;
               return;
             }
-            const sx = w / vw;
-            const sy = h / vh;
-            const mirrored: PoseResult = {
-              ...pose,
-              landmarks: pose.landmarks.map((p) => ({
-                x: (vw - p.x) * sx,
-                y: p.y * sy,
-                z: p.z * sx,
-              })),
-              bbox: {
-                cx: (vw - pose.bbox.cx) * sx,
-                cy: pose.bbox.cy * sy,
-                size: pose.bbox.size * sx,
-              },
-              angles: { ...pose.angles, yaw: -pose.angles.yaw, roll: -pose.angles.roll },
-              imageWidth: w,
-              imageHeight: h,
-            };
-            poseRef.current = mirrored;
+            poseRef.current = poseOnView(pose, { videoWidth: vw, videoHeight: vh, width: w, height: h, mirror });
           })
           .catch((e) => console.warn("detect failed", e));
       }
@@ -333,20 +352,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
                 bodyRef.current = null;
                 return;
               }
-              const sx = w / vw;
-              const sy = h / vh;
-              const mirrored: BodyPoseResult = {
-                ...body,
-                landmarks: body.landmarks.map((p) => ({
-                  x: (vw - p.x) * sx,
-                  y: p.y * sy,
-                  z: p.z * sx,
-                  visibility: p.visibility,
-                })),
-                imageWidth: w,
-                imageHeight: h,
-              };
-              bodyRef.current = mirrored;
+              bodyRef.current = bodyOnView(body, { videoWidth: vw, videoHeight: vh, width: w, height: h, mirror });
             })
             .catch((e) => console.warn("body detect failed", e));
         }
@@ -374,10 +380,20 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
                 return Math.max(...values) - Math.min(...values);
               })
             );
+        if (recording && pose) {
+          const { sessions: saved, activeId: open } = useStudies.getState();
+          const shots = saved.find((s) => s.id === open)?.shots ?? {};
+          const nextOpen = openTargetAt(pose.angles.yaw, (id) => Boolean(shots[id]), targetIndexRef.current);
+          if (nextOpen !== targetIndexRef.current) {
+            readySinceRef.current = null;
+            targetIndexRef.current = nextOpen;
+            setTargetIndex(nextOpen);
+          }
+        }
         const index = targetIndexRef.current;
         const target = CAPTURE_TARGETS[index];
         if (target) {
-          const nextAssessment = assessCapture(pose, target, lastQualityRef.current, motion);
+          const nextAssessment = assessCapture(pose, target, lastQualityRef.current, motion, recording);
           if (nextAssessment.ready) {
             if (readySinceRef.current === null) readySinceRef.current = ts;
             const progress = Math.min(1, (ts - readySinceRef.current) / CAPTURE_HOLD_MS);
@@ -388,15 +404,14 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
             }
             if (progress >= 1 && pose) {
               const clean = document.createElement("canvas");
-              clean.width = w;
-              clean.height = h;
+              clean.width = shotW;
+              clean.height = shotH;
               const cleanCtx = clean.getContext("2d");
               if (cleanCtx) {
-                cleanCtx.translate(w, 0);
-                cleanCtx.scale(-1, 1);
-                cleanCtx.drawImage(video, 0, 0, w, h);
+                flipIfMirror(cleanCtx, shotW, mirror);
+                cleanCtx.drawImage(video, 0, 0, shotW, shotH);
                 const capture: StudyShot = {
-                  pose: structuredClone(pose),
+                  pose: structuredClone(poseOnView(pose, { videoWidth: w, videoHeight: h, width: shotW, height: shotH, mirror: false })),
                   dataUrl: clean.toDataURL("image/jpeg", 0.9),
                   yaw: pose.angles.yaw,
                   pitch: pose.angles.pitch,
@@ -479,18 +494,40 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
       cancelled = true;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (url) {
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        const video = videoRef.current;
+        if (video) { video.onerror = null; video.onloadeddata = null; video.removeAttribute("src"); video.load(); }
+        URL.revokeObjectURL(url);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [file]);
 
   const currentTarget = CAPTURE_TARGETS[targetIndex];
   const currentYaw = poseRef.current?.angles.yaw ?? 0;
-  const captureCount = Object.keys(captures).length;
+  const captureCount = CAPTURE_TARGETS.filter((target) => captures[target.id]).length;
   const complete = captureCount === CAPTURE_TARGETS.length;
 
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-end gap-2">
+        {recording && (
+          <>
+            <input ref={fileInputRef} aria-label="Recording file" type="file" accept="video/*,.mov,.mp4,.m4v" className="hidden" onChange={(e) => {
+              const chosen = e.target.files?.[0];
+              e.target.value = "";
+              if (!chosen) return;
+              stopGuide(); setError(null); setRunning(false); setPaused(false); setPose(null); setFile(chosen);
+            }} />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="text-xs px-3 py-1.5 rounded border border-zinc-700 hover:border-cyan-500 hover:text-cyan-400"
+            >
+              {file ? "Choose another recording" : "Choose a recording"}
+            </button>
+          </>
+        )}
         <button
           onClick={guideActive ? stopGuide : startGuide}
           disabled={!running || !hydrated}
@@ -502,7 +539,7 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
           onClick={handlePauseToggle}
           disabled={!running}
           className="text-xs px-3 py-1.5 rounded border border-zinc-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-40"
-          title="Freeze the live view on the current frame"
+          title={recording ? "Hold the recording on this picture. Overlays keep working." : "Freeze the live view on the current frame"}
         >
           {paused ? "Resume" : "Pause"}
         </button>
@@ -515,11 +552,11 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
           Snapshot
         </button>
       </div>
-      <section data-testid="guided-capture" className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 space-y-3">
+      <section data-testid="guided-capture" className={`rounded-lg border border-zinc-800 bg-zinc-950 p-3 space-y-3 ${recording ? "order-3" : ""}`}>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <div className="text-xs font-medium text-zinc-200">Guided five-angle capture</div>
-            <div className="text-[11px] text-zinc-500">Clean camera frames; overlays are excluded.</div>
+            <div className="text-[11px] text-zinc-500">{recording ? "Drag the slider (arrow keys: small steps) and stop on an angle: it is saved to the matching slot by itself. Click a slot to take only that angle." : "Clean camera frames; overlays are excluded."}</div>
           </div>
           <div className="text-[11px] font-mono text-zinc-400">{captureCount}/5 captured</div>
         </div>
@@ -570,10 +607,10 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
                 data-testid="capture-slot"
                 key={target.id}
                 type="button"
-                onClick={() => capture && retakeTarget(index)}
-                disabled={!capture}
+                onClick={() => (capture || recording) && retakeTarget(index)}
+                disabled={recording ? !running : !capture}
                 className={`min-w-0 overflow-hidden rounded border text-left ${selected ? "border-cyan-500" : "border-zinc-800"} disabled:opacity-100`}
-                title={capture ? `Retake ${target.label}` : target.label}
+                title={capture ? `Retake ${target.label}` : recording ? `Take ${target.label} next` : target.label}
               >
                 <div className="aspect-[4/3] bg-zinc-900 flex items-center justify-center overflow-hidden">
                   {capture ? (
@@ -589,9 +626,9 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
           })}
         </div>
       </section>
-      <div className="rounded-xl overflow-hidden border border-zinc-800 bg-black relative">
-        <video ref={videoRef} className="hidden" playsInline muted />
-        <canvas ref={canvasRef} className="block max-w-full h-auto" />
+      <div className={`rounded-xl overflow-hidden border border-zinc-800 bg-black relative ${recording ? "order-1" : ""}`}>
+        <video ref={videoRef} className="hidden" playsInline muted onTimeUpdate={(e) => { if (recording) { const time = e.currentTarget.currentTime; setClock((c) => ({ ...c, time })); } }} />
+        <canvas ref={canvasRef} className={recording ? "mx-auto block max-h-[60vh] max-w-full" : "block max-w-full h-auto"} />
         {children}
         {paused && (
           <div className="absolute top-2 left-2 px-2 py-1 rounded bg-black/70 text-cyan-300 text-xs font-mono">
@@ -599,18 +636,40 @@ export function WebcamStage({ children }: { children?: React.ReactNode }) {
           </div>
         )}
         {!running && !error && (
-          <div className="p-6 text-center text-zinc-400 text-sm">Starting webcam…</div>
+          <div className="p-6 text-center text-zinc-400 text-sm">
+            {!recording ? "Starting webcam…" : file ? "Opening the recording…" : "Choose a video of a head to study it here. It stays on this device and the camera stays off."}
+          </div>
         )}
         {error && (
           <div className="p-6 text-center text-rose-400 text-sm">
-            Webcam error: {error}
+            {recording ? error : <>Webcam error: {error}</>}
             <br />
-            <span className="text-zinc-500 text-xs">
+            {!recording && <span className="text-zinc-500 text-xs">
               Check the browser permission prompt and that no other app is using the camera.
-            </span>
+            </span>}
           </div>
         )}
       </div>
+      {recording && running && clock.duration > 0 && (
+        <label className="order-2 flex items-center gap-3 text-xs text-zinc-400">
+          <input
+            type="range"
+            aria-label="Recording position"
+            min={0}
+            max={clock.duration}
+            step={0.1}
+            value={clock.time}
+            onChange={(e) => {
+              const video = videoRef.current, time = Number(e.target.value);
+              setPaused(true);
+              if (video) video.currentTime = time;
+              setClock((c) => ({ ...c, time }));
+            }}
+            className="flex-1 accent-cyan-500"
+          />
+          <span className="font-mono">{clock.time.toFixed(1)} / {clock.duration.toFixed(1)} s</span>
+        </label>
+      )}
     </div>
   );
 }

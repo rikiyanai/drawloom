@@ -6,6 +6,8 @@ import { aboveBrows, chooseAngles, findTurn, freshName, headInPicture, keepPerso
 import type { TurnSample } from '../src/lib/capture/video-turn';
 import { headContext, initializePlanes, readTurnYaws, solveFrame } from '../src/lib/planes/solve';
 import { placePoint, placeTurn } from '../src/lib/planes/turn-registration';
+import { assessCapture, CAPTURE_TARGETS, openTargetAt } from '../src/lib/capture/pose-session';
+import { bodyOnView, poseOnView } from '../src/lib/capture/live-view';
 import { thereAndBack } from '../src/lib/export/turn';
 import { transform } from '../src/lib/planes/types';
 import { parseBackup, serializeBackup } from '../src/lib/capture/backup';
@@ -134,4 +136,34 @@ test('a head close beside this one is removed before the hair is trimmed, and a 
   assert.ok(count(keepPersonAt(trimHairSpikes(labels, w, h, 6, hair), w, h, face), 150) > 5000, 'the narrow gap is what joins the two');
   const alone = keepPersonAt(labels, w, h, face, 1500), out = keepPersonAt(trimHairSpikes(alone, w, h, 6, hair), w, h, face);
   assert.equal(alone[13 * w + 75], 1); assert.equal(count(out, 150), 0); assert.equal(out[13 * w + 75], 1, 'the strand is joined to the hair'); assert.equal(count(keepPersonAt(labels, w, h, face), 150), 0);
+});
+
+test('the camera view is a mirror; a recording keeps the sides of the face', () => {
+  const pose = { landmarks: [{ x: 100, y: 50, z: 4 }], bbox: { cx: 300, cy: 100, size: 80 }, angles: { yaw: 30, pitch: 5, roll: 2 }, imageWidth: 400, imageHeight: 200 } as never;
+  const view = { videoWidth: 400, videoHeight: 200, width: 200, height: 100 };
+  const kept = poseOnView(pose, { ...view, mirror: false }), camera = poseOnView(pose, { ...view, mirror: true });
+  assert.deepEqual(kept.landmarks[0], { x: 50, y: 25, z: 2 }); assert.deepEqual(kept.angles, { yaw: 30, pitch: 5, roll: 2 }); assert.equal(kept.bbox.cx, 150);
+  assert.deepEqual(camera.landmarks[0], { x: 150, y: 25, z: 2 }); assert.deepEqual(camera.angles, { yaw: -30, pitch: 5, roll: -2 }); assert.equal(camera.bbox.cx, 50);
+  assert.deepEqual([kept.imageWidth, camera.imageHeight], [200, 100]);
+  const body = { landmarks: [{ x: 100, y: 50, z: 4, visibility: .9 }], imageWidth: 400, imageHeight: 200 } as never;
+  assert.equal(bodyOnView(body, { ...view, mirror: false }).landmarks[0].x, 50); assert.equal(bodyOnView(body, { ...view, mirror: true }).landmarks[0].x, 150);
+});
+
+test('a recording fills whichever open angle the head is at', () => {
+  const taken = new Set(['front']), has = (id: string) => taken.has(id);
+  assert.equal(openTargetAt(28, has, 1), 2); assert.equal(openTargetAt(-52, has, 1), 3);
+  assert.equal(openTargetAt(0, has, 1), 1, 'a saved angle is not taken again by itself');
+  assert.equal(openTargetAt(0, has, 0), 0, 'an angle chosen to be taken again stays chosen');
+  assert.equal(openTargetAt(43, has, 1), 1, 'between two angles nothing changes');
+});
+
+test('a recording may tilt a little more than a live pose, and its hints are about the moment', () => {
+  const pose = (pitch: number) => ({ landmarks: [], blendShapes: {}, angles: { yaw: -30, pitch, roll: 9 }, bbox: { cx: 200, cy: 190, size: 200 }, matrix: [], imageWidth: 400, imageHeight: 400 }) as never;
+  const good = { meanLuma: 120, darkFraction: .1, brightFraction: .1, sharpness: 12 }, target = CAPTURE_TARGETS[1];
+  assert.equal(assessCapture(pose(-13), target, good, 1).message, 'Keep your head level');
+  assert.equal(assessCapture(pose(-13), target, good, 1, true).ready, true);
+  assert.equal(assessCapture(pose(-25), target, good, 1, true).message, 'Head tilted too far — try another moment');
+  const near = { ...(pose(-5) as object), bbox: { cx: 200, cy: 190, size: 380 }, angles: { yaw: -30, pitch: -5, roll: 2 } } as never;
+  assert.equal(assessCapture(near, target, good, 1).message, 'Move back'); assert.equal(assessCapture(near, target, good, 1, true).ready, true);
+  assert.equal(assessCapture(pose(-13), target, good, 9, true).message, 'Stop the recording here to save it');
 });

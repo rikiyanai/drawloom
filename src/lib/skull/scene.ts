@@ -189,7 +189,7 @@ async function loadSkullGLB(url: string): Promise<THREE.Group | null> {
 }
 
 export type SkullScene = {
-  setRotation: (matrix: number[]) => void;
+  setRotation: (matrix: number[], mirror: boolean) => void;
   /**
    * Synchronously render the current scene state into the canvas. Callers
    * that immediately drawImage the canvas (overlay → 2D ctx blits) MUST
@@ -276,19 +276,21 @@ export function mountSkullScene(canvas: HTMLCanvasElement): SkullScene {
   requestRender();
 
   return {
-    setRotation(matrixArray: number[]) {
+    setRotation(matrixArray: number[], mirror: boolean) {
       if (matrixArray.length < 16) return;
       // MediaPipe gives us a column-major 4x4 model→camera transform.
-      // We only want the rotation component, mirrored across X so the skull
-      // mirrors the user's head in the selfie view.
+      // We only want the rotation component. The webcam view is a mirror, so
+      // there the skull is mirrored too; photos and recordings are not.
       const m = new THREE.Matrix4().fromArray(matrixArray);
       const rot = new THREE.Matrix4().extractRotation(m);
       const q = new THREE.Quaternion().setFromRotationMatrix(rot);
-      // Selfie-mirror: flip yaw (Y) and roll (Z) so the skull turns the same
-      // way the on-screen face does.
+      // Flip yaw (Y) and roll (Z) only for the mirrored view, so the skull
+      // always turns the same way the on-screen face does.
       const e = new THREE.Euler().setFromQuaternion(q, "YXZ");
-      e.y = -e.y;
-      e.z = -e.z;
+      if (mirror) {
+        e.y = -e.y;
+        e.z = -e.z;
+      }
       pivot.quaternion.setFromEuler(e);
       requestRender();
     },

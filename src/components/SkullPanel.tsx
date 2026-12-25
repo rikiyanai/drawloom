@@ -8,6 +8,7 @@ export function SkullPanel() {
   const sceneRef = useRef<SkullScene | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const pose = useStudio((s) => s.pose);
+  const mirror = useStudio((s) => s.mode === "webcam");
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -33,9 +34,9 @@ export function SkullPanel() {
 
   useEffect(() => {
     if (sceneRef.current && pose && pose.matrix.length >= 16) {
-      sceneRef.current.setRotation(pose.matrix);
+      sceneRef.current.setRotation(pose.matrix, mirror);
     }
-  }, [pose]);
+  }, [pose, mirror]);
 
   return (
     <div className="rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900 relative">

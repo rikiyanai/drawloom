@@ -60,6 +60,13 @@ export function Studio() {
             >
               webcam (live)
             </button>
+            <button
+              onClick={() => setMode("recording")}
+              className={`px-3 py-1.5 ${mode === "recording" ? "bg-cyan-600 text-white" : "text-zinc-400 hover:text-zinc-200"}`}
+              title="Play a saved video through the live view. The camera stays off and nothing is uploaded."
+            >
+              recording
+            </button>
           </div>
           <div className="flex rounded-md border border-zinc-700 overflow-hidden text-xs">
             <button
@@ -104,7 +111,7 @@ export function Studio() {
             useStudies.getState().importSession({id:crypto.randomUUID(),name:'Portrait construction',shots:{front:{dataUrl:canvas.toDataURL('image/jpeg',.94),capturedAt:Date.now(),...pose.angles,pose}},order:['front'],layout:'grid'});
             setMode('study');
           }}>Edit portrait construction</button>}
-          {(image || mode === "webcam") && (
+          {(image || mode === "webcam" || mode === "recording") && (
             <button
               onClick={reset}
               className="text-xs px-3 py-1.5 rounded border border-zinc-700 hover:border-cyan-500 hover:text-cyan-400"
@@ -121,8 +128,8 @@ export function Studio() {
           {mode === "study" ? <StudyBoard /> : layout === "split" ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="min-w-0">
-                {mode === "webcam" ? (
-                  <WebcamStage />
+                {mode === "webcam" || mode === "recording" ? (
+                  <WebcamStage key={mode} source={mode} />
                 ) : !image ? (
                   <div className="max-w-xl mx-auto pt-16">
                     <UploadDropzone />
@@ -138,8 +145,8 @@ export function Studio() {
                 <SkullPanel />
               </div>
             </div>
-          ) : mode === "webcam" ? (
-            <WebcamStage />
+          ) : mode === "webcam" || mode === "recording" ? (
+            <WebcamStage key={mode} source={mode} />
           ) : !image ? (
             <div className="max-w-xl mx-auto pt-16">
               <p className="text-center text-zinc-400 mb-6 text-sm leading-relaxed">

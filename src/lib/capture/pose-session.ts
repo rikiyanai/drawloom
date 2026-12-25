@@ -40,6 +40,14 @@ export const CAPTURE_TARGETS: CaptureTarget[] = [
   { id: "profile-right", label: "Profile · screen right", shortLabel: "Profile R", yaw: 55, tolerance: 8 },
 ];
 
+// A recording passes the angles in its own order: take whichever open angle the head is at.
+export function openTargetAt(yaw: number, taken: (id: string) => boolean, current: number): number {
+  const now = CAPTURE_TARGETS[current];
+  if (now && Math.abs(yaw - now.yaw) <= now.tolerance) return current;
+  const found = CAPTURE_TARGETS.findIndex((t) => !taken(t.id) && Math.abs(yaw - t.yaw) <= t.tolerance);
+  return found < 0 ? current : found;
+}
+
 const emptyChecks: CaptureChecks = {
   face: false,
   angle: false,
@@ -55,10 +63,11 @@ export function assessCapture(
   pose: PoseResult,
   target: CaptureTarget,
   quality: FrameQuality | null,
-  motionDegrees: number
+  motionDegrees: number,
+  recorded = false
 ): CaptureAssessment {
   if (!pose) {
-    return { ready: false, message: "Put one face in frame", checks: emptyChecks };
+    return { ready: false, message: recorded ? "No face at this moment" : "Put one face in frame", checks: emptyChecks };
   }
 
   const faceScale = pose.bbox.size / Math.min(pose.imageWidth, pose.imageHeight);
@@ -71,13 +80,16 @@ export function assessCapture(
     pose.blendShapes.mouthSmileRight ?? 0
   );
 
+  // The size carries a 1.4 margin; an upright phone video may be filled by a face that is still whole.
+  const closest = recorded ? 1.1 : 0.76;
+
   const checks: CaptureChecks = {
     face: true,
     angle: Math.abs(pose.angles.yaw - target.yaw) <= target.tolerance,
-    level: Math.abs(pose.angles.pitch) <= 11 && Math.abs(pose.angles.roll) <= 8,
+    level: Math.abs(pose.angles.pitch) <= (recorded ? 18 : 11) && Math.abs(pose.angles.roll) <= (recorded ? 14 : 8),
     framing:
       faceScale >= 0.3 &&
-      faceScale <= 0.76 &&
+      faceScale <= closest &&
       Math.abs(centerX - 0.5) <= 0.2 &&
       Math.abs(centerY - 0.48) <= 0.24,
     expression: blink < 0.6 && expression < 0.48,
@@ -99,6 +111,17 @@ export function assessCapture(
   else if (!checks.lighting) message = "Use more even light on your face";
   else if (!checks.sharpness) message = "Hold still or add light";
   else if (checks.stable) message = "Hold — capturing automatically";
+
+  // Nobody in a recording can pose again, so its hints are about choosing the moment.
+  if (recorded) {
+    if (!checks.angle) message = "Move the slider to an open angle";
+    else if (!checks.level) message = "Head tilted too far — try another moment";
+    else if (!checks.framing) message = faceScale < 0.3 ? "Face too small here" : faceScale > closest ? "Face too close here" : "Face too near the edge here";
+    else if (!checks.expression) message = "Eyes closed or mouth open — try another moment";
+    else if (!checks.lighting) message = "Too dark or too bright here";
+    else if (!checks.sharpness) message = "Blurred here — try a moment beside it";
+    else message = checks.stable ? "Saving this angle" : "Stop the recording here to save it";
+  }
 
   return { ready: Object.values(checks).every(Boolean), message, checks };
 }
