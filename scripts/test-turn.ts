@@ -8,7 +8,8 @@ import { headContext, initializePlanes, readTurnYaws, solveFrame } from '../src/
 import { placePoint, placeTurn } from '../src/lib/planes/turn-registration';
 import { assessCapture, CAPTURE_TARGETS, openTargetAt } from '../src/lib/capture/pose-session';
 import { bodyOnView, poseOnView } from '../src/lib/capture/live-view';
-import { thereAndBack } from '../src/lib/export/turn';
+import { buildTurnPacket, thereAndBack } from '../src/lib/export/turn';
+import type { TurnAngle } from '../src/lib/export/turn';
 import { transform } from '../src/lib/planes/types';
 import { parseBackup, serializeBackup } from '../src/lib/capture/backup';
 import type { StudySession } from '../src/lib/capture/study-store';
@@ -90,6 +91,18 @@ test('head directions stay even when single readings bunch up and leap', () => {
   const truth = Array.from({ length: 24 }, (_, i) => i * 3), wrong = truth.map(y => y < 40 ? y : y < 58 ? 40 + (y - 40) * .4 : 67), shots = truth.map((yaw, i) => { const { pose } = camera(yaw, 200 + i, 500 - i * 3, 700, 2); return { points: pose.landmarks, size: pose.bbox.size, yaw: wrong[i] }; });
   readTurnYaws(shots).forEach((yaw, i) => assert.ok(Math.abs(yaw - truth[i]) < 1, `${yaw} for ${truth[i]}`));
   const other = readTurnYaws(truth.map(yaw => { const { pose } = camera(-yaw, 200, 500, 700, 0); return { points: pose.landmarks, size: pose.bbox.size, yaw: -yaw }; })); assert.ok(Math.abs(other[23] + 69) < 1, 'turning the other way keeps its sign');
+});
+test('the turn file states how many angles it has and numbers them in order', async () => {
+  // Node has no canvas; the pictures are blank here because only the file around them is tested.
+  const ctx = new Proxy({}, { get: (_, key) => key === 'getImageData' || key === 'createImageData' ? (...size: number[]) => ({ data: new Uint8ClampedArray(size.at(-2)! * size.at(-1)! * 4) }) : () => ({ addColorStop() {} }), set: () => true });
+  const before = globalThis.document; globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx, toBlob: (done: (b: Blob) => void) => done(new Blob(['x'])) }) } as never;
+  try {
+    const order = ['a', 'b', 'c'], session: StudySession = { id: 's', name: 's', layout: 'strip', order, shots: Object.fromEntries(order.map((id, i) => [id, camera(i * 25, 200, 500, 700, 0)])) };
+    const context = headContext(session), frames = order.map(id => solveFrame(context, initializePlanes(context), id)), at = placeTurn(context, frames, 80, 100);
+    const angles = frames.map((frame, i) => ({ image: {}, frame, placement: at[i], angles: session.shots[order[i]] })) as unknown as TurnAngle[];
+    const packet = await buildTurnPacket(angles, { sourceName: 's', width: 80, height: 100, durationMs: 100, shown: new Set() });
+    assert.equal(packet.angleCount, 3); assert.deepEqual(packet.frames.map(f => [f.angle, f.shotId, Math.round(f.angles.yaw)]), [[1, 'a', 0], [2, 'b', 25], [3, 'c', 50]]);
+  } finally { globalThis.document = before; }
 });
 test('there and back repeats no end frame', () => { assert.deepEqual(thereAndBack(4), [0, 1, 2, 3, 2, 1]); assert.deepEqual(thereAndBack(2), [0, 1]); });
 

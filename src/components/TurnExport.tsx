@@ -26,7 +26,7 @@ export function TurnExport({ session }: { session: StudySession }) {
   const turn = useMemo(() => {
     const context = headContext(session, planes!.refShotId), frames = order.filter(id => context.shots[id]).map(id => solveFrame(context, planes!, id));
     const placed = (width: number, height: number): TurnAngle[] => { const at = placeTurn(context, frames, width, height); return frames.flatMap((frame, i) => images[frame.shotId] ? [{ image: images[frame.shotId], frame, placement: at[i], angles: shots[frame.shotId] }] : []); };
-    return { count: frames.length, placed };
+    return { count: frames.length, left: order.flatMap((id, i) => context.shots[id] ? [] : [i + 1]), placed };
   }, [session, planes, order, shots, images]);
   const views = useMemo(() => turn.placed(VIEW_W, VIEW_H).map(angle => ({ angle, layers: new Map<TurnLayerId, HTMLCanvasElement>() })), [turn]);
   const sequence = useMemo(() => back ? thereAndBack(views.length) : [...views.keys()], [back, views]), at = sequence[step % Math.max(1, sequence.length)] ?? 0;
@@ -36,6 +36,7 @@ export function TurnExport({ session }: { session: StudySession }) {
   };
   useEffect(() => { const ctx = stage.current?.getContext("2d"); if (ctx) paint(ctx, at); });
   useEffect(() => { if (!playing || views.length < 2) return; const timer = setInterval(() => setStep(n => n + 1), duration); return () => clearInterval(timer); }, [playing, duration, views.length]);
+  const leftOut = turn.left.length ? `${turn.left.length > 1 ? "Shots" : "Shot"} ${turn.left.join(", ")} ${turn.left.length > 1 ? "have" : "has"} no readable face and ${turn.left.length > 1 ? "are" : "is"} left out.` : "";
   const ready = turn.count > 1 && views.length === turn.count;
 
   async function run(label: string, task: () => Promise<string>) { setPlaying(false); setBusy(label); setError(""); setMessage(""); try { setMessage(await task()); } catch (e) { setError(e instanceof Error ? e.message : "That did not finish. Nothing was saved."); } finally { setBusy(""); } }
@@ -44,7 +45,7 @@ export function TurnExport({ session }: { session: StudySession }) {
     const blob = new Blob([JSON.stringify(packet), "\n"], { type: "application/json" });
     if (blob.size > TURN_MAX_BYTES) throw new Error("This turn is over the 40 MB limit. Make the study again with fewer angles.");
     save(blob, "drawloom-turn.json");
-    return `Saved drawloom-turn.json with ${packet.frames.length} angles. In Studio, open Frames / GIF and choose “Import Drawloom turn…”.`;
+    return `Saved drawloom-turn.json with ${packet.frames.length} angles.${leftOut && ` ${leftOut}`} In Studio, open Frames / GIF and choose “Import Drawloom turn…”.`;
   });
   const exportClip = () => run("Preparing the clip…", async () => {
     const types = ["video/mp4;codecs=avc1.42E028", "video/mp4", "video/webm;codecs=vp9", "video/webm"].filter(t => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t));
@@ -80,6 +81,7 @@ export function TurnExport({ session }: { session: StudySession }) {
     <canvas ref={clip} width={TURN_WIDTH} height={TURN_HEIGHT} aria-hidden="true" className="pointer-events-none fixed left-0 top-0 -z-10 w-px opacity-0" />
     <div className="flex-1 min-w-64 space-y-3">
       <strong>Head turn · {turn.count} angles</strong>
+      {leftOut && <p role="note" className="text-amber-300">{leftOut}</p>}
       <p className="text-zinc-400">The head is held at one size, place and tilt; only the camera’s drift is removed. The lines are a drawing construction estimated from the photos, and need your review.</p>
       <div className="flex flex-wrap gap-2 items-center"><button className={`${button} bg-cyan-900`} aria-pressed={playing} disabled={!ready || !!busy} onClick={() => setPlaying(!playing)}>{playing ? "Pause" : "Play turn"}</button>
         <button className={button} aria-label="Previous angle" disabled={!ready || !!busy} onClick={() => { setPlaying(false); setStep(n => (n % sequence.length + sequence.length - 1) % sequence.length); }}>←</button><button className={button} aria-label="Next angle" disabled={!ready || !!busy} onClick={() => { setPlaying(false); setStep(n => n + 1); }}>→</button>

@@ -40,10 +40,11 @@ export async function buildTurnPacket(angles: TurnAngle[], options: { sourceName
   for (const [index, angle] of angles.entries()) {
     const layers = [];
     for (const { id, name, kind, category } of TURN_LAYERS) layers.push({ id, name, kind, category, enabled: shown.has(id), params: {}, inverted: id === 'edges', width, height, ...await encodePng(drawTurnLayer(angle, id, width, height)) });
-    frames.push({ shotId: angle.frame.shotId, angles: { yaw: angle.angles.yaw, pitch: angle.angles.pitch, roll: angle.angles.roll }, placement: { scale: angle.placement.scale, angle: angle.placement.angle }, layers });
+    frames.push({ angle: index + 1, shotId: angle.frame.shotId, angles: { yaw: angle.angles.yaw, pitch: angle.angles.pitch, roll: angle.angles.roll }, placement: { scale: angle.placement.scale, angle: angle.placement.angle }, layers });
     options.progress?.(index + 1);
   }
-  return { schema: TURN_SCHEMA, createdAt: new Date().toISOString(), sourceName: options.sourceName.slice(0, 60), width, height, durationMs, frames };
+  // The count and the numbers let Studio notice an angle that was lost or moved after this export.
+  return { schema: TURN_SCHEMA, createdAt: new Date().toISOString(), sourceName: options.sourceName.slice(0, 60), width, height, durationMs, angleCount: frames.length, frames };
 }
 /** There-and-back order for a loop without a jump: 1 2 3 4 3 2. */
 export const thereAndBack = (count: number) => [...Array(count).keys(), ...Array.from({ length: Math.max(0, count - 2) }, (_, i) => count - 2 - i)];
