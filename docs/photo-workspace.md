@@ -54,3 +54,60 @@ matching one pose, lowering numeric gates or hand-correcting these samples does
 not meet it. The latest supplied portrait references set the quality target;
 source photos, saved projects and private reference images are retained only in
 private Shallot's checkpoint directory.
+
+## Export and Studio implementation reference
+
+The same export runs headless (the photo stays on your machine; only the MediaPipe wasm and model are fetched from their CDNs):
+
+```bash
+npm run build
+npm run export:underdrawing -- portrait.jpg --out ./underdrawing --param edges.mode=1 --param notan.levels=3
+```
+
+Options: `--width N` (default 1024, max 2048), `--only ovoid,doveline,notan`, repeatable `--param overlay.key=value`, `--no-photo`, and `--url` to use a running dev server. Each image writes `<out>/<name>/packet.json`, `pose.json` and `layers/<overlay>.png`. Sobel edges are exported as dark lines on white so they multiply cleanly onto paper. Scripts can also call `window.drawloom.exportUnderdrawing()` once `window.drawloom.status()` is `ready`.
+
+## Native portrait handoff to Studio
+
+The `photo-workspace/` route provides selected-subject masking, mask painting,
+estimated head corrections and native text export. Its Studio document now
+assigns explicit Photo / Planes / Pen / Tone / Reference roles to guides and
+links the derived guides to the original-crop layer. Studio can filter those
+views and transform the source group without separating its registered guides.
+The native text remains independent artwork; moving guides does not regenerate
+or silently move corrected text.
+
+The versioned `editor.photoStudy` record retains pose, point corrections,
+surface edits, source image size, crop and trace region. Source size refers to
+the working image passed to export; crop is in working-image coordinates, trace
+region and pose are in crop coordinates, and guide rasters are already mapped
+to native paper. Dense selected contours are retained losslessly with a bounded
+DEFLATE record and raw source hash. The head-plane image is a raster guide;
+editable 2D pins and 3D head vertices remain owned by the photo workspace.
+
+Photo/geometry/mask/settings changes retain native text and mark it stale.
+Stale artwork cannot be exported until reconciled. Regenerating manual text
+keeps it and offers a separate candidate with an explicit Apply action.
+Point and surface edits have Undo/Redo. The labelled corpus panel verifies the
+complete accepted native TXT and its spans before attaching a reference;
+whole eye groups face the normal geometry/paper admission tests. Other regions
+remain manual references, and unsuitable eye groups are not silently cropped.
+
+The UI's native Studio export also carries the full editable `portraitWorkspace`
+(40 MiB maximum). In updated Studio, choose Tracing → **Export editable portrait
+workspace**, then **Reopen workspace** here to continue with its source photo,
+mask, geometry, references and current native text. Multi-frame projects or
+changed source registration require reconciliation instead of silent transfer.
+Project/workspace files contain the source photos; TXT/PNG artwork excludes guides.
+
+For local corpus access, start Studio's `tools/hatch-studio/portrait-dev.py`
+on loopback port 3037 with its corpus directory. Run this app on port 3017 with
+`NEXT_PUBLIC_DRAWLOOM_PLANES=1` and
+`DRAWLOOM_LOCAL_CORPUS_ORIGIN=http://127.0.0.1:3037`. These development rewrites
+are not a static deployment. The file handoff is complete for the tested
+single-portrait registration; embedded send/acknowledgement is still unfinished.
+
+Run `npm run test:photo`. Set `STUDIO_SOURCE_ROOT=/path/to/shallot` for the extra
+test that opens the actual exported document through Studio's native consumer,
+checks roles/group movement and the editable return workspace. Canvas
+IO is simulated in that test; it does not establish visual quality or a manual
+tutorial recording.
