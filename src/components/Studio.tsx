@@ -45,6 +45,7 @@ export function Studio() {
         <h1 className="text-lg font-semibold">
           drawloom <span className="text-zinc-500 font-normal text-sm">— form-first drawing overlays</span>
         </h1>
+        <a href="https://github.com/rikiyanai/drawloom" target="_blank" rel="noopener noreferrer" className="text-sm underline text-zinc-300">GitHub repository</a>
         <div className="flex items-center gap-2 flex-wrap">
           <button onClick={() => setMode("study")} className={`text-xs px-3 py-1.5 rounded border ${mode === "study" ? "border-cyan-400 text-cyan-300" : "border-zinc-700"}`}>Study board</button>
           <div className="flex rounded-md border border-zinc-700 overflow-hidden text-xs">
